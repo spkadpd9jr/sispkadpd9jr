@@ -1,8 +1,0 @@
-{
-  "name": "SISPKA DPD 9 JEMBER",
-  "description": "Sistem Informasi Portal Publik, Tata Kelola Organisasi, E-Voting, Aspirasi, Keuangan, dan Arsip DPD 9 JEMBER.",
-  "requestFramePermissions": [],
-  "majorCapabilities": [
-    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
-  ]
-}
