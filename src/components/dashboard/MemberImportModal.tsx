@@ -1,4 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import * as XLSX from 'xlsx';
 import { Download, FileSpreadsheet, Upload, X } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
@@ -171,14 +172,21 @@ export function MemberImportModal({
     }
   }
 
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-3 sm:p-6">
-      <div className="bg-white border border-slate-200 rounded-xl shadow-xl w-full max-w-6xl max-h-[90vh] flex flex-col overflow-hidden">
+  const modalContent = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="member-import-modal-title"
+      className="fixed inset-0 z-[60] bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+    >
+      <div className="bg-white border border-slate-200 rounded-xl shadow-xl w-full max-w-5xl max-h-[90vh] flex flex-col overflow-hidden my-auto">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <FileSpreadsheet className="w-5 h-5 text-[#182B59] shrink-0" />
             <div className="min-w-0">
-              <h3 className="text-sm font-semibold text-slate-900">Impor Data Anggota dari Excel / CSV</h3>
+              <h3 id="member-import-modal-title" className="text-sm font-semibold text-slate-900">
+                Impor Data Anggota dari Excel / CSV
+              </h3>
               <p className="text-xs text-slate-500">
                 Mendukung .xlsx, .xls, dan .csv. Semua baris baru otomatis berstatus Aktif dan ditampilkan pratinjau dulu sebelum disimpan.
               </p>
@@ -392,4 +400,6 @@ export function MemberImportModal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 }

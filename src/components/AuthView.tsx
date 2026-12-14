@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Eye, EyeOff, KeyRound, Lock, ShieldAlert } from 'lucide-react';
 import { apiRequest, setAuthToken } from '../lib/api';
+import { signInWithGoogle, syncFirebaseUserProfile } from '../lib/firebase';
 import type { AuthUser } from '../shared/types';
 
 interface Props {
@@ -128,6 +129,26 @@ export function AuthView({ onSuccess, onBackPublic }: Props) {
     }
   }
 
+  async function handleGoogleLogin() {
+    setBusy(true);
+    setError(null);
+    try {
+      const cred = await signInWithGoogle();
+      await syncFirebaseUserProfile(cred.user);
+      const idToken = await cred.user.getIdToken();
+      const res = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/firebase-login', {
+        method: 'POST',
+        body: { idToken },
+      });
+      setAuthToken(res.token);
+      onSuccess(res.user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Gagal masuk dengan akun Google.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col justify-center px-4 py-12">
       <div className="max-w-md w-full mx-auto space-y-6">
@@ -250,6 +271,17 @@ export function AuthView({ onSuccess, onBackPublic }: Props) {
               >
                 {busy ? 'Mengaktifkan...' : 'Aktifkan Superadmin & Masuk'}
               </button>
+
+              {!passcodeRequired && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleGoogleLogin}
+                  className="w-full py-2.5 text-sm font-medium border border-slate-300 bg-white text-slate-800 rounded-md hover:bg-slate-50 disabled:opacity-60"
+                >
+                  Aktivasi & Masuk dengan Google
+                </button>
+              )}
             </form>
           ) : mode === 'reset' ? (
             <form onSubmit={handleReset} className="space-y-4">
@@ -402,6 +434,15 @@ export function AuthView({ onSuccess, onBackPublic }: Props) {
               >
                 <Lock className="w-4 h-4" />
                 {busy ? 'Memverifikasi...' : 'Masuk ke Dashboard'}
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleGoogleLogin}
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 text-sm font-medium border border-slate-300 bg-white text-slate-800 rounded-md hover:bg-slate-50 disabled:opacity-60"
+              >
+                Masuk dengan Google
               </button>
 
               <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">

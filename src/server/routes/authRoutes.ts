@@ -15,6 +15,7 @@ import {
   isValidPortalImageDataUrl,
   MAX_PORTAL_IMAGE_BYTES,
 } from '../../shared/portalVisual';
+import { adminAuth } from '../../lib/firebase-admin';
 
 export const authRoutes = Router();
 
@@ -220,6 +221,131 @@ authRoutes.post('/login', async (req, res) => {
   } catch (err) {
     console.error('[login]', err instanceof Error ? err.message : err);
     res.status(500).json({ error: 'Gagal memproses login.' });
+  }
+});
+
+const firebaseLoginSchema = z.object({
+  idToken: z.string().min(20, 'Token Firebase tidak valid.'),
+});
+
+authRoutes.post('/firebase-login', async (req, res) => {
+  const parsed = firebaseLoginSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Token Google tidak valid.' });
+    return;
+  }
+
+  try {
+    const decoded = await adminAuth.verifyIdToken(parsed.data.idToken);
+    if (!decoded.email || decoded.email_verified !== true) {
+      res.status(403).json({ error: 'Akun Google harus memiliki email terverifikasi.' });
+      return;
+    }
+
+    const emailLower = decoded.email.toLowerCase();
+    await ensureSeedData();
+
+    const outcome = await withTransaction(async (tx) => {
+      const existingUser = await tx.queryOne<{
+        id: number;
+        username: string;
+        status: string;
+        firebase_uid: string | null;
+      }>(
+        `SELECT id, username, status, firebase_uid
+         FROM users
+         WHERE firebase_uid = ? OR lower(email) = ?
+         LIMIT 1`,
+        [decoded.uid, emailLower]
+      );
+
+      let userId: number;
+      let usernameLabel: string;
+
+      if (!existingUser) {
+        const totalUsersRow = await tx.queryOne<{ cnt: string | number }>(`SELECT COUNT(*) AS cnt FROM users`);
+        if (Number(totalUsersRow?.cnt ?? 0) === 0) {
+          const baseUsername = emailLower.split('@')[0].replace(/[^a-z0-9_]/gi, '_').slice(0, 32) || 'superadmin';
+          const randomPassHash = hashPassword(generateRandomToken(24));
+          userId = await tx.insertReturningId(
+            `INSERT INTO users (firebase_uid, username, email, password_hash, primary_unit_id, status, must_change_password)
+             VALUES (?, ?, ?, ?, 1, 'aktif', 0)`,
+            [decoded.uid, baseUsername, emailLower, randomPassHash]
+          );
+          const superadminRole = await tx.queryOne<{ id: number }>(`SELECT id FROM roles WHERE code = 'superadmin'`);
+          if (!superadminRole) throw new Error('ROLE_MISSING');
+          await tx.exec(
+            `INSERT INTO user_roles (user_id, role_id, unit_id, period_id) VALUES (?, ?, 1, 1)`,
+            [userId, Number(superadminRole.id)]
+          );
+          usernameLabel = baseUsername;
+
+          await writeAuditLog(tx, {
+            actorUserId: userId,
+            actorLabel: usernameLabel,
+            action: 'KLAIM_SUPERADMIN_GOOGLE',
+            entityType: 'users',
+            entityId: userId,
+            unitId: 1,
+            outcome: 'berhasil',
+            summary: `Akun pengelola awal (${emailLower}) diaktifkan melalui Google Sign-In.`,
+          });
+        } else {
+          return { notRegistered: true as const };
+        }
+      } else {
+        if (existingUser.status !== 'aktif') {
+          return { inactive: true as const };
+        }
+        userId = Number(existingUser.id);
+        usernameLabel = existingUser.username;
+        if (!existingUser.firebase_uid) {
+          await tx.exec(`UPDATE users SET firebase_uid = ?, updated_at = ? WHERE id = ?`, [
+            decoded.uid,
+            nowSqlTimestamp(),
+            userId,
+          ]);
+        }
+      }
+
+      const rawToken = generateRandomToken(32);
+      const tokenHash = hashToken(rawToken);
+      const expiresAt = '2099-12-31T23:59:59.000Z';
+      await tx.exec(
+        `INSERT INTO sessions (user_id, token_hash, expires_at, ip_address, user_agent) VALUES (?, ?, ?, ?, ?)`,
+        [userId, tokenHash, expiresAt, req.ip || null, req.headers['user-agent'] || null]
+      );
+
+      await writeAuditLog(tx, {
+        actorUserId: userId,
+        actorLabel: usernameLabel,
+        action: 'LOGIN_GOOGLE_BERHASIL',
+        entityType: 'sessions',
+        entityId: userId,
+        outcome: 'berhasil',
+        summary: `Pengguna ${usernameLabel} (${emailLower}) masuk menggunakan Google.`,
+      });
+
+      return { ok: true as const, userId, rawToken };
+    });
+
+    if ('notRegistered' in outcome) {
+      res.status(403).json({
+        error: `Email Google (${emailLower}) belum terdaftar di akun internal SISPKA. Hubungi admin untuk mendaftarkan email ini atau masuk dengan nama pengguna & kata sandi.`,
+      });
+      return;
+    }
+
+    if ('inactive' in outcome) {
+      res.status(403).json({ error: 'Akun belum aktif atau telah dinonaktifkan oleh pengelola.' });
+      return;
+    }
+
+    const user = await loadAuthUser(pgDb, outcome.userId);
+    res.json({ token: outcome.rawToken, user });
+  } catch (err) {
+    console.error('[firebase-login]', err instanceof Error ? err.message : err);
+    res.status(401).json({ error: 'Verifikasi login Google gagal. Silakan coba lagi.' });
   }
 });
 

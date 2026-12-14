@@ -458,7 +458,7 @@ export function DashboardShell({ user, onLogout, onOpenPublic, onUserUpdated }: 
       )}
 
       {/* Main Content Area — Full Width Responsive */}
-      <div className="flex-1 flex flex-col min-w-0 relative z-10 lg:pl-[272px]">
+      <div className="flex-1 flex flex-col min-w-0 relative lg:pl-[272px]">
         {/* Subtle Glass Topbar */}
         <header className="h-[68px] bg-white/85 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-12 flex items-center justify-between gap-4 sticky top-0 z-20 shadow-xs shadow-[#0B1633]/[0.03]">
           <div className="flex items-center gap-3 min-w-0">

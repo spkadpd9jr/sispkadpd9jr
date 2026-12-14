@@ -4,11 +4,14 @@
  */
 
 import { useEffect, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { ApiError, apiRequest, getAuthToken, setAuthToken } from './lib/api';
+import { auth, logOut as firebaseLogOut } from './lib/firebase';
 import type { AuthUser } from './shared/types';
 import { PublicPortal } from './components/PublicPortal';
 import { AuthView } from './components/AuthView';
 import { DashboardShell } from './components/DashboardShell';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 type AppSurface = 'public' | 'auth' | 'dashboard';
 
@@ -37,12 +40,19 @@ function writeStoredSurface(next: AppSurface) {
   }
 }
 
-export default function App() {
+function AppContent() {
   const [surface, setSurface] = useState<AppSurface>(() => {
     return getAuthToken() ? readStoredSurface() : 'public';
   });
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [restoringSession, setRestoringSession] = useState<boolean>(() => Boolean(getAuthToken()));
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, () => {
+      // Keep Firebase Auth state initialized and synchronized
+    });
+    return unsubscribe;
+  }, []);
 
   function navigateSurface(next: AppSurface) {
     setSurface(next);
@@ -92,6 +102,11 @@ export default function App() {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
       // clear local session regardless
+    }
+    try {
+      await firebaseLogOut();
+    } catch {
+      // ignore if not signed in with Firebase
     }
     setAuthToken(null);
     setAuthUser(null);
@@ -151,5 +166,13 @@ export default function App() {
         else navigateSurface('auth');
       }}
     />
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <AppContent />
+    </ErrorBoundary>
   );
 }

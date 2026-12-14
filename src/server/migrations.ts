@@ -141,7 +141,7 @@ export const MIGRATIONS: Migration[] = [
           unit_id INTEGER NOT NULL REFERENCES organizational_units(id) ON DELETE CASCADE,
           period_id INTEGER NOT NULL REFERENCES leadership_periods(id) ON DELETE CASCADE,
           position_title TEXT NOT NULL,
-          position_group TEXT NOT NULL DEFAULT 'pengurus' CHECK (position_group IN ('pimpinan', 'sekretariat', 'bendahara', 'pengurus', 'koorbid_roadmap')),
+          position_group TEXT NOT NULL DEFAULT 'pengurus' CHECK (position_group IN ('ketua', 'wakil_ketua', 'sekretaris', 'bendahara', 'pengurus', 'pimpinan', 'sekretariat', 'koorbid_roadmap')),
           is_public_visible INTEGER NOT NULL DEFAULT 0,
           is_dummy INTEGER NOT NULL DEFAULT 0,
           start_date TEXT NOT NULL,
@@ -1039,6 +1039,40 @@ export const MIGRATIONS: Migration[] = [
       if (!attachmentCols.includes('content_base64')) {
         db.exec(`ALTER TABLE attachments ADD COLUMN content_base64 TEXT;`);
       }
+    },
+  },
+  {
+    version: 11,
+    name: 'v11_appointments_position_group_check',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE appointments_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+          unit_id INTEGER NOT NULL REFERENCES organizational_units(id) ON DELETE CASCADE,
+          period_id INTEGER NOT NULL REFERENCES leadership_periods(id) ON DELETE CASCADE,
+          position_title TEXT NOT NULL,
+          position_group TEXT NOT NULL DEFAULT 'pengurus' CHECK (position_group IN ('ketua', 'wakil_ketua', 'sekretaris', 'bendahara', 'pengurus', 'pimpinan', 'sekretariat', 'koorbid_roadmap')),
+          is_public_visible INTEGER NOT NULL DEFAULT 0,
+          is_dummy INTEGER NOT NULL DEFAULT 0,
+          start_date TEXT NOT NULL,
+          end_date TEXT,
+          status TEXT NOT NULL DEFAULT 'aktif' CHECK (status IN ('aktif', 'selesai')),
+          created_at TEXT NOT NULL DEFAULT (datetime('now')),
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+        );
+        INSERT INTO appointments_new (
+          id, member_id, unit_id, period_id, position_title, position_group,
+          is_public_visible, is_dummy, start_date, end_date, status, created_at, created_by
+        )
+        SELECT
+          id, member_id, unit_id, period_id, position_title, position_group,
+          is_public_visible, is_dummy, start_date, end_date, status, created_at, created_by
+        FROM appointments;
+        DROP TABLE appointments;
+        ALTER TABLE appointments_new RENAME TO appointments;
+        CREATE INDEX IF NOT EXISTS idx_appointments_period_unit ON appointments(period_id, unit_id);
+      `);
     },
   },
 ];
