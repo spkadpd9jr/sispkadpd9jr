@@ -1012,4 +1012,33 @@ export const MIGRATIONS: Migration[] = [
       }
     },
   },
+  {
+    version: 10,
+    name: 'v10_pg_parity_columns',
+    up: (db) => {
+      const memberCols = (db.prepare(`PRAGMA table_info(members)`).all() as Array<{ name: string }>).map(
+        (c) => c.name
+      );
+      if (!memberCols.includes('avatar_data_url')) {
+        db.exec(`ALTER TABLE members ADD COLUMN avatar_data_url TEXT;`);
+      }
+
+      const userCols = (db.prepare(`PRAGMA table_info(users)`).all() as Array<{ name: string }>).map(
+        (c) => c.name
+      );
+      if (!userCols.includes('firebase_uid')) {
+        db.exec(`ALTER TABLE users ADD COLUMN firebase_uid TEXT;`);
+      }
+      if (!userCols.includes('avatar_data_url')) {
+        db.exec(`ALTER TABLE users ADD COLUMN avatar_data_url TEXT;`);
+      }
+
+      const attachmentCols = (db.prepare(`PRAGMA table_info(attachments)`).all() as Array<{ name: string }>).map(
+        (c) => c.name
+      );
+      if (!attachmentCols.includes('content_base64')) {
+        db.exec(`ALTER TABLE attachments ADD COLUMN content_base64 TEXT;`);
+      }
+    },
+  },
 ];

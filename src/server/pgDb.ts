@@ -2,9 +2,14 @@ import path from 'node:path';
 import fs from 'node:fs';
 import type { PoolClient } from 'pg';
 import { pool } from '../db/index.ts';
+import { getDb } from './db.ts';
 
 const STORAGE_DIR = path.resolve(process.cwd(), 'storage');
 const UPLOAD_DIR = path.join(STORAGE_DIR, 'uploads');
+
+function isPostgresConfigured(): boolean {
+  return Boolean(process.env.SQL_HOST?.trim() && process.env.SQL_DB_NAME?.trim());
+}
 
 export function getUploadDir(): string {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
@@ -39,6 +44,41 @@ function toPgSql(sql: string): string {
     out += ch;
   }
   return out;
+}
+
+/**
+ * Translates PostgreSQL-isms used in route SQL queries to SQLite-compatible SQL
+ * outside single-quoted string literals.
+ */
+function toSqliteSql(sql: string): string {
+  const withGroupConcat = sql
+    .replace(
+      /\bSTRING_AGG\(\s*DISTINCT\s+([^,()]+(?:\([^)]*\))?(?:::(?:int|integer|bigint|text))?)\s*,\s*'[^']*'\s*\)/gi,
+      'GROUP_CONCAT(DISTINCT $1)'
+    )
+    .replace(
+      /\bSTRING_AGG\(\s*([^,()]+(?:\([^)]*\))?(?:::(?:int|integer|bigint|text))?)\s*,\s*('[^']*')\s*\)/gi,
+      'GROUP_CONCAT($1, $2)'
+    );
+
+  const parts = withGroupConcat.split(/('(?:''|[^'])*')/g);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part; // keep string literals untouched
+      return part
+        .replace(/::(int|integer|bigint|text)\b/gi, '')
+        .replace(/\bILIKE\b/gi, 'LIKE');
+    })
+    .join('');
+}
+
+function normalizeSqliteParams(params: unknown[]): unknown[] {
+  return params.map((p) => {
+    if (p === undefined) return null;
+    if (typeof p === 'boolean') return p ? 1 : 0;
+    if (p instanceof Date) return p.toISOString();
+    return p;
+  });
 }
 
 /**
@@ -80,9 +120,73 @@ function makeExecutor(runner: { query: PoolClient['query'] }): DbExecutor {
   };
 }
 
-export const pgDb: DbExecutor = makeExecutor(pool);
+function makeSqliteExecutor(): DbExecutor {
+  return {
+    async queryAll<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
+      const sqliteDb = getDb();
+      const stmt = sqliteDb.prepare(toSqliteSql(sql));
+      return stmt.all(...normalizeSqliteParams(params)) as T[];
+    },
+    async queryOne<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T | undefined> {
+      const sqliteDb = getDb();
+      const stmt = sqliteDb.prepare(toSqliteSql(sql));
+      return stmt.get(...normalizeSqliteParams(params)) as T | undefined;
+    },
+    async exec(sql: string, params: unknown[] = []): Promise<{ rowCount: number }> {
+      const sqliteDb = getDb();
+      const stmt = sqliteDb.prepare(toSqliteSql(sql));
+      const info = stmt.run(...normalizeSqliteParams(params));
+      return { rowCount: info.changes };
+    },
+    async insertReturningId(sql: string, params: unknown[] = []): Promise<number> {
+      const sqliteDb = getDb();
+      const translated = toSqliteSql(sql).trim().replace(/;$/, '');
+      const bound = normalizeSqliteParams(params);
+      if (/\bRETURNING\b/i.test(translated)) {
+        const row = sqliteDb.prepare(translated).get(...bound) as { id?: number | string } | undefined;
+        return Number(row?.id ?? 0);
+      }
+      const info = sqliteDb.prepare(translated).run(...bound);
+      return Number(info.lastInsertRowid ?? 0);
+    },
+  };
+}
+
+const pgExecutor: DbExecutor = makeExecutor(pool);
+const sqliteExecutor: DbExecutor = makeSqliteExecutor();
+
+export const pgDb: DbExecutor = {
+  queryAll: (sql, params) => (isPostgresConfigured() ? pgExecutor : sqliteExecutor).queryAll(sql, params),
+  queryOne: (sql, params) => (isPostgresConfigured() ? pgExecutor : sqliteExecutor).queryOne(sql, params),
+  exec: (sql, params) => (isPostgresConfigured() ? pgExecutor : sqliteExecutor).exec(sql, params),
+  insertReturningId: (sql, params) =>
+    (isPostgresConfigured() ? pgExecutor : sqliteExecutor).insertReturningId(sql, params),
+};
+
+let sqliteTxQueue: Promise<unknown> = Promise.resolve();
 
 export async function withTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Promise<T> {
+  if (!isPostgresConfigured()) {
+    const run = sqliteTxQueue.then(async () => {
+      const sqliteDb = getDb();
+      sqliteDb.exec('BEGIN IMMEDIATE');
+      try {
+        const result = await fn(sqliteExecutor);
+        sqliteDb.exec('COMMIT');
+        return result;
+      } catch (err) {
+        try {
+          sqliteDb.exec('ROLLBACK');
+        } catch {
+          // ignore rollback error if transaction was already rolled back
+        }
+        throw err;
+      }
+    });
+    sqliteTxQueue = run.catch(() => {});
+    return run;
+  }
+
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -98,10 +202,17 @@ export async function withTransaction<T>(fn: (tx: DbExecutor) => Promise<T>): Pr
 }
 
 /**
- * Checks if a PostgreSQL error is a unique constraint violation (23505).
+ * Checks if a PostgreSQL or SQLite error is a unique constraint violation.
  */
 export function isUniqueViolation(err: unknown): boolean {
-  return typeof err === 'object' && err !== null && (err as { code?: string }).code === '23505';
+  if (typeof err !== 'object' || err === null) return false;
+  const code = (err as { code?: string }).code;
+  return (
+    code === '23505' ||
+    code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+    code === 'SQLITE_CONSTRAINT_PRIMARYKEY' ||
+    code === 'SQLITE_CONSTRAINT'
+  );
 }
 
 const DEFAULT_ROLES: Array<[string, string, string, number]> = [
