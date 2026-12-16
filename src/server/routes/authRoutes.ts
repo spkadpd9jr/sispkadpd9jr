@@ -246,18 +246,50 @@ authRoutes.post('/firebase-login', async (req, res) => {
     await ensureSeedData();
 
     const outcome = await withTransaction(async (tx) => {
-      const existingUser = await tx.queryOne<{
+      let existingUser = await tx.queryOne<{
         id: number;
         username: string;
+        email: string | null;
         status: string;
         firebase_uid: string | null;
       }>(
-        `SELECT id, username, status, firebase_uid
+        `SELECT id, username, email, status, firebase_uid
          FROM users
          WHERE firebase_uid = ? OR lower(email) = ?
          LIMIT 1`,
         [decoded.uid, emailLower]
       );
+
+      if (!existingUser && emailLower === 'spkadpd9jember2025@gmail.com') {
+        const unlinkedSuperadmin = await tx.queryOne<{
+          id: number;
+          username: string;
+          email: string | null;
+          status: string;
+          firebase_uid: string | null;
+        }>(
+          `SELECT u.id, u.username, u.email, u.status, u.firebase_uid
+           FROM users u
+           JOIN user_roles ur ON ur.user_id = u.id
+           JOIN roles r ON r.id = ur.role_id
+           WHERE lower(u.username) = 'superadmin'
+             AND r.code = 'superadmin'
+             AND u.email IS NULL
+             AND u.firebase_uid IS NULL
+           LIMIT 1`
+        );
+        if (unlinkedSuperadmin) {
+          await tx.exec(
+            `UPDATE users SET email = ?, firebase_uid = ?, updated_at = ? WHERE id = ?`,
+            [emailLower, decoded.uid, nowSqlTimestamp(), Number(unlinkedSuperadmin.id)]
+          );
+          existingUser = {
+            ...unlinkedSuperadmin,
+            email: emailLower,
+            firebase_uid: decoded.uid,
+          };
+        }
+      }
 
       let userId: number;
       let usernameLabel: string;
@@ -265,7 +297,7 @@ authRoutes.post('/firebase-login', async (req, res) => {
       if (!existingUser) {
         const totalUsersRow = await tx.queryOne<{ cnt: string | number }>(`SELECT COUNT(*) AS cnt FROM users`);
         if (Number(totalUsersRow?.cnt ?? 0) === 0) {
-          const baseUsername = emailLower.split('@')[0].replace(/[^a-z0-9_]/gi, '_').slice(0, 32) || 'superadmin';
+          const baseUsername = 'superadmin';
           const randomPassHash = hashPassword(generateRandomToken(24));
           userId = await tx.insertReturningId(
             `INSERT INTO users (firebase_uid, username, email, password_hash, primary_unit_id, status, must_change_password)
@@ -299,9 +331,10 @@ authRoutes.post('/firebase-login', async (req, res) => {
         }
         userId = Number(existingUser.id);
         usernameLabel = existingUser.username;
-        if (!existingUser.firebase_uid) {
-          await tx.exec(`UPDATE users SET firebase_uid = ?, updated_at = ? WHERE id = ?`, [
+        if (!existingUser.firebase_uid || !existingUser.email) {
+          await tx.exec(`UPDATE users SET firebase_uid = COALESCE(firebase_uid, ?), email = COALESCE(email, ?), updated_at = ? WHERE id = ?`, [
             decoded.uid,
+            emailLower,
             nowSqlTimestamp(),
             userId,
           ]);

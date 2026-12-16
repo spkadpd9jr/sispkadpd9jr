@@ -3,9 +3,12 @@ import { createPortal } from 'react-dom';
 import * as XLSX from 'xlsx';
 import { Download, FileSpreadsheet, Upload, X } from 'lucide-react';
 import { apiRequest } from '../../lib/api';
-import { formatTanggal } from '../../lib/format';
+import { formatBirthDateDDMMYYYY } from '../../shared/memberExport';
 import { parseMemberSheetRows, type ParsedMemberImportRow } from '../../shared/memberImport';
 import type { OrganizationalUnit } from '../../shared/types';
+
+const IMPORT_FORMAT_ERROR_MSG =
+  'Gagal mengimport file, cek kembali judul kolom dan sesuaikan format kolom (No / Nipp / Nama / Jabatan / Kedudukan / Unit Kerja / Tgl Lahir / DPC).';
 
 interface ExistingMemberLite {
   internal_code: string;
@@ -97,7 +100,10 @@ export function MemberImportModal({
       const workbook = XLSX.read(buffer, { type: 'array' });
       const firstSheetName = workbook.SheetNames[0];
       if (!firstSheetName) {
-        setErrorMsg('File tidak memiliki sheet yang dapat dibaca.');
+        setParsedRows([]);
+        setHeaderRowNumber(null);
+        setSkippedBlankCount(0);
+        setErrorMsg(IMPORT_FORMAT_ERROR_MSG);
         return;
       }
       const sheet = workbook.Sheets[firstSheetName];
@@ -111,25 +117,26 @@ export function MemberImportModal({
         setParsedRows([]);
         setHeaderRowNumber(null);
         setSkippedBlankCount(0);
-        setErrorMsg(
-          'Kolom header tidak dikenali. Pastikan ada kolom NAMA dan minimal salah satu dari NIPP, POSISI/JABATAN, TGL LAHIR, UNIT, atau UNIT DPC.'
-        );
+        setErrorMsg(IMPORT_FORMAT_ERROR_MSG);
         return;
       }
       setHeaderRowNumber(parsed.headerRowIndex + 1);
       setSkippedBlankCount(parsed.skippedBlankCount);
       setParsedRows(parsed.rows);
     } catch {
-      setErrorMsg('Gagal membaca file Excel/CSV. Pastikan format berkas .xlsx, .xls, atau .csv valid.');
+      setParsedRows([]);
+      setHeaderRowNumber(null);
+      setSkippedBlankCount(0);
+      setErrorMsg(IMPORT_FORMAT_ERROR_MSG);
     }
   }
 
   function handleDownloadTemplate() {
     const templateRows = [
-      ['DAFTAR ANGGOTA SERIKAT KERETA API'],
-      ['DPD 9 JEMBER'],
-      ['NO', 'NAMA', 'NIPP', 'POSISI/ JABATAN', 'TGL LAHIR', 'UNIT', 'UNIT DPC'],
-      [1, 'Contoh Nama Anggota', '90001', 'Masinis Muda', '17 Agustus 1990', 'OPERASI', 'DPC Ketapang'],
+      ['NOMINATIF ANGGOTA SPKA DPD 9 JEMBER'],
+      ['Serikat Pekerja Kereta Api (SPKA) - Dewan Pimpinan Daerah 9 Jember'],
+      ['No', 'Nipp', 'Nama', 'Jabatan', 'Kedudukan', 'Unit Kerja', 'Tgl Lahir', 'DPC'],
+      [1, '56553', 'Contoh Nama Anggota', 'PPKP', 'PUSDALOPKA', 'OPERASI', '14-05-1982', 'DPC Probolinggo'],
     ];
     const ws = XLSX.utils.aoa_to_sheet(templateRows);
     const wb = XLSX.utils.book_new();
@@ -153,6 +160,7 @@ export function MemberImportModal({
             full_name: r.full_name,
             nipp: r.nipp,
             job_position: r.job_position,
+            kedudukan: r.kedudukan,
             birth_date: r.birth_date,
             work_unit: r.work_unit,
             unit_dpc_name: r.unit_dpc_name,
@@ -303,16 +311,17 @@ export function MemberImportModal({
 
               <div className="border border-slate-200 rounded-lg overflow-hidden">
                 <div className="overflow-x-auto max-h-[380px]">
-                  <table className="w-full min-w-[900px] text-xs text-left">
+                  <table className="w-full min-w-[980px] text-xs text-left">
                     <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
                       <tr>
-                        <th className="px-3 py-2.5 font-medium">#</th>
-                        <th className="px-3 py-2.5 font-medium">NIPP</th>
-                        <th className="px-3 py-2.5 font-medium">Nama Lengkap</th>
-                        <th className="px-3 py-2.5 font-medium">Posisi / Jabatan</th>
-                        <th className="px-3 py-2.5 font-medium">Tanggal Lahir</th>
+                        <th className="px-3 py-2.5 font-medium">No</th>
+                        <th className="px-3 py-2.5 font-medium">Nipp</th>
+                        <th className="px-3 py-2.5 font-medium">Nama</th>
+                        <th className="px-3 py-2.5 font-medium">Jabatan</th>
+                        <th className="px-3 py-2.5 font-medium">Kedudukan</th>
                         <th className="px-3 py-2.5 font-medium">Unit Kerja</th>
-                        <th className="px-3 py-2.5 font-medium">Unit DPC</th>
+                        <th className="px-3 py-2.5 font-medium">Tgl Lahir</th>
+                        <th className="px-3 py-2.5 font-medium">DPC</th>
                         <th className="px-3 py-2.5 font-medium">Status</th>
                       </tr>
                     </thead>
@@ -326,9 +335,11 @@ export function MemberImportModal({
                           <td className="px-3 py-2 font-mono">{row.nipp || '-'}</td>
                           <td className="px-3 py-2 font-medium text-slate-900">{row.full_name}</td>
                           <td className="px-3 py-2">{row.job_position || '-'}</td>
-                          <td className="px-3 py-2 whitespace-nowrap">
+                          <td className="px-3 py-2">{row.kedudukan || '-'}</td>
+                          <td className="px-3 py-2">{row.work_unit || '-'}</td>
+                          <td className="px-3 py-2 whitespace-nowrap font-mono">
                             {row.birth_date ? (
-                              formatTanggal(row.birth_date)
+                              formatBirthDateDDMMYYYY(row.birth_date)
                             ) : row.birth_date_raw ? (
                               <span className="text-amber-700" title="Format tanggal belum dikenali">
                                 {row.birth_date_raw}
@@ -337,7 +348,6 @@ export function MemberImportModal({
                               '-'
                             )}
                           </td>
-                          <td className="px-3 py-2">{row.work_unit || '-'}</td>
                           <td className="px-3 py-2 whitespace-nowrap">
                             {row.unit_dpc_name || '-'}
                             {row.isNewUnit && autoCreateUnits && isGlobalDpd && (

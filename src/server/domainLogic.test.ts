@@ -5,10 +5,7 @@ import {
   canAccessUnit,
   canUserApproveContent,
   canUserApprovePublicFinance,
-  canUserHandleSubmission,
-  canUserManageSubmission,
   canUserModifyFinanceTransaction,
-  canUserViewSubmission,
   cleanPlaceholderLabel,
   computeLedgerSummary,
   formatLetterNumberPattern,
@@ -18,7 +15,6 @@ import {
   resolveEditedContentStatus,
   resolveInitialContentStatus,
   resolveSelectedVoterTargets,
-  sanitizeSubmissionForAuditOrPublic,
   validateCorrespondenceSubmission,
   validateTransactionAmount,
   type AccessContext,
@@ -34,6 +30,14 @@ import {
   parseFlexibleDate,
   parseMemberSheetRows,
 } from '../shared/memberImport';
+import {
+  buildMemberExportFilename,
+  buildNominatifHeader,
+  EMPTY_WORK_UNIT_FILTER,
+  extractDistinctWorkUnits,
+  filterMembersForExport,
+  formatBirthDateDDMMYYYY,
+} from '../shared/memberExport';
 import { groupBoardItemsIntoTiers } from '../shared/orgHierarchy';
 
 test('RBAC unit isolation blocks cross-DPC access for pengurus_dpc', () => {
@@ -195,19 +199,6 @@ test('Selective member voter resolution includes active accounts and tracks memb
   assert.deepEqual(result.missingAccountMemberIds, [103]);
 });
 
-test('Anonymous submission sanitizer never leaks reporter identity', () => {
-  const sanitized = sanitizeSubmissionForAuditOrPublic({
-    ticketCode: 'ASP-9A2K-7M1P',
-    category: 'pengaduan',
-    isAnonymous: true,
-    status: 'baru',
-    submitterUserId: 99,
-    submitterContactNote: 'rahasia@example.com',
-  });
-  assert.equal(sanitized.hasReporterIdentity, false);
-  assert.equal('submitterUserId' in sanitized, false);
-});
-
 test('Configurable letter number pattern formats correctly', () => {
   const formatted = formatLetterNumberPattern('{NO}/{JENIS}/{UNIT}/{BLN_ROMAWI}/{THN}', {
     seq: 12,
@@ -334,50 +325,6 @@ test('Placeholder label cleaner strips both (Placeholder) and (Placeholder Jabat
   assert.equal(cleanPlaceholderLabel('DPC Wilayah Contoh A (Placeholder)'), 'DPC Wilayah Contoh A');
 });
 
-test('Aspiration routing exposes tickets to Admin, Ketua/Sekretaris DPD/DPC by target unit, and forwarded Pengurus', () => {
-  const adminCtx: AccessContext = {
-    userId: 1,
-    permissions: ['submissions:manage', 'submissions:view_assigned'],
-    roles: [{ roleCode: 'superadmin', roleName: 'Superadmin', unitId: 1, unitCode: 'DPD-9-JEMBER', unitName: 'DPD 9 JEMBER', unitType: 'DPD', isApproverOfficial: false }],
-  };
-  const ketuaDpdCtx: AccessContext = {
-    userId: 2,
-    permissions: ['submissions:manage', 'submissions:view_assigned'],
-    roles: [{ roleCode: 'ketua_dpd', roleName: 'Ketua DPD', unitId: 1, unitCode: 'DPD-9-JEMBER', unitName: 'DPD 9 JEMBER', unitType: 'DPD', isApproverOfficial: true }],
-  };
-  const pengurusDpdCtx: AccessContext = {
-    userId: 3,
-    permissions: ['submissions:view_assigned', 'submissions:create'],
-    roles: [{ roleCode: 'pengurus_dpd', roleName: 'Pengurus DPD', unitId: 1, unitCode: 'DPD-9-JEMBER', unitName: 'DPD 9 JEMBER', unitType: 'DPD', isApproverOfficial: false }],
-  };
-  const ketuaDpcACtx: AccessContext = {
-    userId: 4,
-    permissions: ['submissions:manage', 'submissions:view_assigned'],
-    roles: [{ roleCode: 'ketua_dpc', roleName: 'Ketua DPC', unitId: 2, unitCode: 'DPC-A', unitName: 'DPC A', unitType: 'DPC', isApproverOfficial: false }],
-  };
-  const sekretarisDpcBCtx: AccessContext = {
-    userId: 5,
-    permissions: ['submissions:manage', 'submissions:view_assigned'],
-    roles: [{ roleCode: 'sekretaris_dpc', roleName: 'Sekretaris DPC', unitId: 3, unitCode: 'DPC-B', unitName: 'DPC B', unitType: 'DPC', isApproverOfficial: false }],
-  };
-
-  const dpdTicketUnassigned = { targetUnitId: 1, targetUnitType: 'DPD' as const, assignedToUserId: null };
-  const dpdTicketForwardedToPengurus = { targetUnitId: 1, targetUnitType: 'DPD' as const, assignedToUserId: 3 };
-  const dpcATicket = { targetUnitId: 2, targetUnitType: 'DPC' as const, assignedToUserId: null };
-
-  assert.equal(canUserManageSubmission(adminCtx, dpdTicketUnassigned), true);
-  assert.equal(canUserManageSubmission(adminCtx, dpcATicket), true);
-  assert.equal(canUserManageSubmission(ketuaDpdCtx, dpdTicketUnassigned), true);
-  assert.equal(canUserManageSubmission(ketuaDpdCtx, dpcATicket), false);
-  assert.equal(canUserViewSubmission(pengurusDpdCtx, dpdTicketUnassigned), false);
-  assert.equal(canUserViewSubmission(pengurusDpdCtx, dpdTicketForwardedToPengurus), true);
-  assert.equal(canUserHandleSubmission(pengurusDpdCtx, dpdTicketForwardedToPengurus), true);
-  assert.equal(canUserManageSubmission(pengurusDpdCtx, dpdTicketForwardedToPengurus), false);
-  assert.equal(canUserManageSubmission(ketuaDpcACtx, dpcATicket), true);
-  assert.equal(canUserManageSubmission(ketuaDpcACtx, dpdTicketUnassigned), false);
-  assert.equal(canUserManageSubmission(sekretarisDpcBCtx, dpcATicket), false);
-});
-
 test('Public board hierarchy puts Ketua on top, then Wakil Ketua, then Sekretaris & Bendahara, then Pengurus Bidang', () => {
   const grouped = groupBoardItemsIntoTiers([
     { id: 1, positionTitle: 'Koordinator Bidang Advokasi', positionGroup: 'pengurus' },
@@ -481,29 +428,117 @@ test('Period remaining indicator returns green (>1 yr), neutral (6-12 mo), yello
   assert.equal(getPeriodRemainingIndicator('2026-12-01', now).color, 'red');
 });
 
-test('Member import parser handles title rows, mixed Indonesian/English dates, blank rows, and duplicate NIPP', () => {
+test('Member import parser handles latest 8-column Nominatif format with Kedudukan, DD-MM-YYYY, and duplicate NIPP', () => {
   assert.equal(parseFlexibleDate('1 Agustus 1988'), '1988-08-01');
-  assert.equal(parseFlexibleDate('23 Desember 1988'), '1988-12-23');
+  assert.equal(parseFlexibleDate('14-05-1982'), '1982-05-14');
   assert.equal(parseFlexibleDate('01-Sep-82'), '1982-09-01');
   assert.equal(parseFlexibleDate('07-Apr-01'), '2001-04-07');
   assert.equal(parseFlexibleDate(''), null);
   assert.equal(buildUnitCodeFromName('DPC Ketapang'), 'DPC-KETAPANG');
 
   const parsed = parseMemberSheetRows([
-    ['DAFTAR ANGGOTA SERIKAT KERETA API'],
-    ['DPC KETAPANG'],
-    ['NO', 'NAMA', 'NIPP', 'POSISI/ JABATAN', 'TGL LAHIR ', 'UNIT', 'UNIT DPC'],
-    [1, 'ARIS RIMBAWAN', '53616', 'Supervisor', '1 Agustus 1988', 'JALAN REL', 'DPC Ketapang'],
-    [2, 'DAPITA PRASETIA', '56489', 'Satuan Kerja', '01-Sep-82', 'OPERASI ', 'DPC Ketapang'],
-    [3, 'DUPLIKAT UJI', '53616', 'Satuan Kerja', '', 'SARANA', 'DPC Ketapang'],
-    [4, '', '', '', '', '', ''],
+    ['NOMINATIF ANGGOTA SPKA DPC PROBOLINGGO'],
+    ['Serikat Pekerja Kereta Api (SPKA) - Dewan Pimpinan Cabang Probolinggo'],
+    ['No', 'Nipp', 'Nama', 'Jabatan', 'Kedudukan', 'Unit Kerja', 'Tgl Lahir', 'DPC'],
+    [1, '56553', 'INDRA DWI KUSUMA', 'PPKP', 'PUSDALOPKA', 'OPERASI', '14-05-1982', 'DPC Probolinggo'],
+    [2, '56489', 'DAPITA PRASETIA', 'Satuan Kerja', 'Stasiun Ketapang', 'OPERASI ', '01-Sep-82', 'DPC Ketapang'],
+    [3, '56553', 'DUPLIKAT UJI', 'Satuan Kerja', 'Depo', 'SARANA', '', 'DPC Probolinggo'],
+    [4, '', '', '', '', '', '', ''],
   ]);
 
   assert.equal(parsed.headerRowIndex, 2);
   assert.equal(parsed.skippedBlankCount, 1);
   assert.equal(parsed.rows.length, 3);
-  assert.equal(parsed.rows[0].birth_date, '1988-08-01');
+  assert.equal(parsed.rows[0].kedudukan, 'PUSDALOPKA');
+  assert.equal(parsed.rows[0].birth_date, '1982-05-14');
   assert.equal(parsed.rows[1].birth_date, '1982-09-01');
   assert.equal(parsed.rows[1].work_unit, 'OPERASI');
   assert.equal(parsed.rows[2].duplicateInFile, true);
+
+  const invalid = parseMemberSheetRows([['Kolom A', 'Kolom B'], ['1', '2']]);
+  assert.equal(invalid.headerRowIndex, -1);
+});
+
+test('Member Excel export builds Nominatif header, DD-MM-YYYY date, filters by DPC/Unit Kerja, and formats DAFTAR_DATA_ANGGOTA_SPKA filename', () => {
+  assert.deepEqual(buildNominatifHeader('DPC Probolinggo', 'DPC'), {
+    title: 'NOMINATIF ANGGOTA SPKA DPC PROBOLINGGO',
+    subtitle: 'Serikat Pekerja Kereta Api (SPKA) - Dewan Pimpinan Cabang Probolinggo',
+  });
+  assert.deepEqual(buildNominatifHeader(null, null), {
+    title: 'NOMINATIF ANGGOTA SPKA DPD 9 JEMBER',
+    subtitle: 'Serikat Pekerja Kereta Api (SPKA) - Dewan Pimpinan Daerah 9 Jember',
+  });
+  assert.equal(formatBirthDateDDMMYYYY('1982-05-14'), '14-05-1982');
+
+  const sampleMembers = [
+    {
+      id: 1,
+      full_name: 'Indra Dwi Kusuma',
+      internal_code: 'MBR-001',
+      official_number_placeholder: '56553',
+      unit_id: 2,
+      unit_name: 'DPC Probolinggo',
+      work_unit: 'OPERASI',
+      job_position: 'PPKP',
+      kedudukan: 'PUSDALOPKA',
+      birth_date: '1982-05-14',
+      membership_status: 'aktif',
+    },
+    {
+      id: 2,
+      full_name: 'Dapita Prasetia',
+      internal_code: 'MBR-002',
+      official_number_placeholder: '56489',
+      unit_id: 2,
+      unit_name: 'DPC Probolinggo',
+      work_unit: 'sarana ',
+      job_position: 'Satuan Kerja',
+      kedudukan: 'Depo',
+      birth_date: '1982-09-01',
+      membership_status: 'nonaktif',
+    },
+    {
+      id: 3,
+      full_name: 'Siti Aminah',
+      internal_code: 'MBR-004',
+      official_number_placeholder: null,
+      unit_id: 3,
+      unit_name: 'DPC Jember',
+      work_unit: '   ',
+      job_position: 'Staf',
+      kedudukan: 'Stasiun Jember',
+      birth_date: '1990-01-15',
+      membership_status: 'aktif',
+    },
+  ];
+
+  const distinct = extractDistinctWorkUnits(sampleMembers);
+  assert.deepEqual(distinct.values, ['OPERASI', 'sarana']);
+  assert.equal(distinct.hasEmpty, true);
+
+  assert.deepEqual(
+    filterMembersForExport(sampleMembers, { unitId: 2 }).map((m) => m.id),
+    [1, 2]
+  );
+  assert.deepEqual(
+    filterMembersForExport(sampleMembers, { q: 'PUSDALOPKA' }).map((m) => m.id),
+    [1]
+  );
+  assert.deepEqual(
+    filterMembersForExport(sampleMembers, { workUnit: EMPTY_WORK_UNIT_FILTER }).map((m) => m.id),
+    [3]
+  );
+
+  assert.equal(
+    buildMemberExportFilename({ unitLabel: 'DPC Probolinggo' }),
+    'DAFTAR_DATA_ANGGOTA_SPKA_DPC_PROBOLINGGO.xlsx'
+  );
+  assert.equal(
+    buildMemberExportFilename({ unitLabel: 'DPC Ketapang', workUnit: 'OPERASI' }),
+    'DAFTAR_DATA_ANGGOTA_SPKA_DPC_KETAPANG_OPERASI.xlsx'
+  );
+  assert.equal(
+    buildMemberExportFilename({ unitLabel: '', workUnit: '' }),
+    'DAFTAR_DATA_ANGGOTA_SPKA_DPD_9_JEMBER.xlsx'
+  );
 });

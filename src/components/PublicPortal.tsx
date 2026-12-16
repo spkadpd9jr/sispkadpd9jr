@@ -20,7 +20,6 @@ import {
   Menu,
   Pencil,
   Search,
-  ShieldCheck,
   Trash2,
   Users,
   X,
@@ -28,7 +27,6 @@ import {
 import { apiRequest } from '../lib/api';
 import { formatRupiah, formatTanggal } from '../lib/format';
 import type { BoardStructureItem } from '../shared/orgHierarchy';
-import { PublicAspirationSection } from './PublicAspirationSection';
 import { BoardHierarchyTree } from './public/BoardHierarchyTree';
 import {
   DEFAULT_EDITORIAL_GALLERY,
@@ -53,7 +51,7 @@ import { DpcCardEditorModal, HeroEditorModal } from './public/PortalVisualEditor
 import { MAX_GALLERY_VISIBLE, type PortalVisualConfig } from '../shared/portalVisual';
 import type { AuthUser } from '../shared/types';
 
-export type PublicTab = 'beranda' | 'publikasi' | 'struktur' | 'keuangan' | 'aspirasi';
+export type PublicTab = 'beranda' | 'publikasi' | 'struktur' | 'keuangan';
 
 interface PublicBootstrap {
   organization: {
@@ -64,7 +62,6 @@ interface PublicBootstrap {
   };
   privacyPolicy?: {
     publicMemberDefault?: string;
-    anonymityBoundaryNote?: string;
     status?: string;
   };
   activePeriod: {
@@ -381,7 +378,6 @@ export function PublicPortal({ authUser, onOpenLogin, hasActiveSession, onReturn
     { id: 'publikasi', label: 'Publikasi' },
     { id: 'struktur', label: 'Struktur Organisasi' },
     { id: 'keuangan', label: 'Keuangan' },
-    { id: 'aspirasi', label: 'Aspirasi' },
   ];
 
   const leadItem = allContents[0] || null;
@@ -480,7 +476,7 @@ export function PublicPortal({ authUser, onOpenLogin, hasActiveSession, onReturn
         'Sistem Informasi dan Administrasi Organisasi SPKA DPD 9 Jember.',
       subheadline:
         portalVisual.hero?.subheadline ||
-        'Akses publikasi resmi, agenda kegiatan, struktur kepengurusan DPD dan DPC, ringkasan laporan keuangan, serta kanal aspirasi pekerja secara aman.',
+        'Akses publikasi resmi, agenda kegiatan, struktur kepengurusan DPD dan DPC, serta ringkasan laporan keuangan organisasi secara transparan.',
       sideTitle:
         portalVisual.hero?.sideTitle ||
         bootstrap?.activePeriod?.name ||
@@ -735,11 +731,11 @@ export function PublicPortal({ authUser, onOpenLogin, hasActiveSession, onReturn
                             </button>
                             <button
                               type="button"
-                              onClick={() => navigateTab('aspirasi')}
+                              onClick={() => navigateTab('struktur')}
                               className="inline-flex items-center gap-2.5 px-6 py-3.5 text-sm font-semibold bg-white/10 backdrop-blur-sm border border-white/25 text-white rounded-lg hover:bg-white/20 transition-all whitespace-nowrap"
                             >
-                              <ShieldCheck className="w-4 h-4 text-[#F59E0B]" />
-                              <span>Sampaikan Aspirasi</span>
+                              <Users className="w-4 h-4 text-[#F59E0B]" />
+                              <span>Struktur Organisasi</span>
                             </button>
                           </motion.div>
                         </div>
@@ -1403,48 +1399,6 @@ export function PublicPortal({ authUser, onOpenLogin, hasActiveSession, onReturn
                       </div>
                     </div>
                   </section>
-
-                  {/* 9. KANAL ASPIRASI CTA */}
-                  <section className="w-full px-4 sm:px-6 lg:px-10 xl:px-14 2xl:px-20 pt-16 sm:pt-20">
-                    <ScrollReveal>
-                      <div className="relative overflow-hidden rounded-3xl bg-[#0B1633] text-white p-8 sm:p-12 lg:p-16">
-                        <div
-                          aria-hidden="true"
-                          className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(2,132,199,0.35),transparent_55%),radial-gradient(circle_at_bottom_left,rgba(217,119,6,0.22),transparent_48%)]"
-                        />
-                        <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-                          <div className="lg:col-span-8 space-y-4">
-                            <p className="text-xs font-semibold tracking-wider text-amber-300">
-                              Kanal Aspirasi &amp; Pengaduan
-                            </p>
-                            <h2 className="font-serif text-3xl sm:text-4xl lg:text-[2.75rem] font-semibold leading-tight text-white">
-                              Suara Anda, Perhatian Kami.
-                            </h2>
-                            <p className="text-sm sm:text-base text-slate-300 leading-relaxed max-w-2xl">
-                              Sampaikan aspirasi, saran, atau pengaduan secara aman dan terukur. Dalam mode anonim, sistem tidak menyimpan identitas maupun kontak pelapor pada database tiket ataupun log audit.
-                            </p>
-                          </div>
-                          <div className="lg:col-span-4 flex flex-col sm:flex-row lg:flex-col gap-3">
-                            <button
-                              type="button"
-                              onClick={() => navigateTab('aspirasi')}
-                              className="inline-flex items-center justify-center gap-2 px-6 py-3.5 text-sm font-semibold rounded-lg bg-[#D97706] text-white hover:bg-[#B45309] transition-colors whitespace-nowrap"
-                            >
-                              <span>Kirim Aspirasi</span>
-                              <ArrowRight className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => navigateTab('aspirasi')}
-                              className="inline-flex items-center justify-center gap-2 px-6 py-3.5 text-sm font-semibold rounded-lg bg-white/10 border border-white/25 text-white hover:bg-white/20 transition-colors whitespace-nowrap"
-                            >
-                              <span>Lihat Informasi Aspirasi</span>
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    </ScrollReveal>
-                  </section>
                 </div>
               )}
 
@@ -1967,25 +1921,6 @@ export function PublicPortal({ authUser, onOpenLogin, hasActiveSession, onReturn
                         <p className="text-xs text-slate-500">{financeData.notice}</p>
                       </>
                     )}
-                  </div>
-                </div>
-              )}
-
-              {/* ================================================= */}
-              {/* TAB: ASPIRASI & LACAK TIKET                       */}
-              {/* ================================================= */}
-              {tab === 'aspirasi' && (
-                <div>
-                  <CorporatePageBanner
-                    kicker="Suara Pekerja & Transparansi"
-                    title="Suara Anda, Perhatian Kami."
-                    description="Sampaikan aspirasi, saran, atau pengaduan terkait tata kelola organisasi. Mode anonim menjaga kerahasiaan identitas pelapor sepenuhnya."
-                  />
-                  <div className="w-full px-4 sm:px-6 lg:px-10 xl:px-14 2xl:px-20 py-10 sm:py-12">
-                    <PublicAspirationSection
-                      units={bootstrap?.units || []}
-                      anonymityBoundaryNote={bootstrap?.privacyPolicy?.anonymityBoundaryNote}
-                    />
                   </div>
                 </div>
               )}

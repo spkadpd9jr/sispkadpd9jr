@@ -1075,4 +1075,30 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 12,
+    name: 'v12_remove_aspirations_rbac',
+    up: (db) => {
+      db.exec(`
+        DELETE FROM role_permissions WHERE permission_id IN (SELECT id FROM permissions WHERE module = 'submissions');
+        DELETE FROM permissions WHERE module = 'submissions';
+        DELETE FROM role_permissions WHERE role_id IN (SELECT id FROM roles WHERE code = 'petugas_aspirasi');
+        DELETE FROM user_roles WHERE role_id IN (SELECT id FROM roles WHERE code = 'petugas_aspirasi');
+        DELETE FROM roles WHERE code = 'petugas_aspirasi';
+        DELETE FROM notifications WHERE category = 'aspirasi' OR link_tab = 'submissions';
+      `);
+    },
+  },
+  {
+    version: 13,
+    name: 'v13_member_kedudukan_column',
+    up: (db) => {
+      const cols = (db.prepare(`PRAGMA table_info(members)`).all() as Array<{ name: string }>).map(
+        (c) => c.name
+      );
+      if (!cols.includes('kedudukan')) {
+        db.exec(`ALTER TABLE members ADD COLUMN kedudukan TEXT;`);
+      }
+    },
+  },
 ];

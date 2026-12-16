@@ -264,11 +264,12 @@ export function AuditConfigPanel({ user }: Props) {
       {/* Privacy & Retention Policy Display */}
       {configs.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-2">
-          <h3 className="text-sm font-semibold">Ringkasan Kebijakan Privasi &amp; Retensi (Placeholder)</h3>
+          <h3 className="text-sm font-semibold">Ringkasan Kebijakan Privasi &amp; Retensi</h3>
           <p className="text-xs text-slate-600">
             {String(
-              (configs.find((c) => c.key === 'privacy_retention_policy')?.value as { anonymityBoundaryNote?: string })
-                ?.anonymityBoundaryNote || ''
+              (configs.find((c) => c.key === 'privacy_retention_policy')?.value as { publicMemberDefault?: string })
+                ?.publicMemberDefault ||
+                'Semua data pribadi anggota bersifat non-publik secara default; hanya field publik yang diizinkan tampil di portal.'
             )}
           </p>
         </div>

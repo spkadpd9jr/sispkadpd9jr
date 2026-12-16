@@ -84,6 +84,7 @@ export const members = pgTable('members', {
   phonePrivate: text('phone_private'),
   addressPrivate: text('address_private'),
   jobPosition: text('job_position'),
+  kedudukan: text('kedudukan'),
   birthDate: text('birth_date'),
   workUnit: text('work_unit'),
   isPublicProfile: integer('is_public_profile').notNull().default(0),

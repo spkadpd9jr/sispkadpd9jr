@@ -69,7 +69,6 @@ function canViewForModuleAndClassification(
       hasPermission(ctx, 'correspondence:view') ||
       hasPermission(ctx, 'finance:view') ||
       hasPermission(ctx, 'audit:view') ||
-      hasPermission(ctx, 'submissions:manage') ||
       hasPermission(ctx, 'units:manage');
     if (!hasClassifiedAccess) return false;
   }

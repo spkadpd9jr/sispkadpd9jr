@@ -3,6 +3,7 @@ export interface ParsedMemberImportRow {
   full_name: string;
   nipp: string;
   job_position: string;
+  kedudukan: string;
   birth_date: string | null;
   birth_date_raw: string;
   work_unit: string;
@@ -145,6 +146,7 @@ export function parseMemberSheetRows(rawRows: unknown[][]): {
   let colName = -1;
   let colNipp = -1;
   let colJob = -1;
+  let colKedudukan = -1;
   let colBirth = -1;
   let colWorkUnit = -1;
   let colDpc = -1;
@@ -166,6 +168,9 @@ export function parseMemberSheetRows(rawRows: unknown[][]): {
         'POSISI/JABATAN',
         'POSISI',
         'JABATAN',
+        'KEDUDUKAN',
+        'POSISI KEDUDUKAN',
+        'TEMPAT KEDUDUKAN',
         'TGL LAHIR',
         'TANGGAL LAHIR',
         'UNIT',
@@ -179,10 +184,13 @@ export function parseMemberSheetRows(rawRows: unknown[][]): {
     headerRowIndex = i;
     colName = nameIdx;
     colNipp = headers.findIndex((h) => ['NIPP', 'NO ANGGOTA', 'NOMOR ANGGOTA', 'ID ANGGOTA'].includes(h));
-    colJob = headers.findIndex((h) => ['POSISI/JABATAN', 'POSISI', 'JABATAN', 'JABATAN DINAS'].includes(h));
+    colJob = headers.findIndex((h) => ['JABATAN', 'POSISI/JABATAN', 'POSISI', 'JABATAN DINAS'].includes(h));
+    colKedudukan = headers.findIndex((h) =>
+      ['KEDUDUKAN', 'POSISI KEDUDUKAN', 'TEMPAT KEDUDUKAN', 'LOKASI KEDUDUKAN', 'KEDUDUKAN/LOKASI'].includes(h)
+    );
     colBirth = headers.findIndex((h) => ['TGL LAHIR', 'TANGGAL LAHIR', 'TTL', 'BIRTH DATE'].includes(h));
-    colWorkUnit = headers.findIndex((h) => ['UNIT', 'UNIT KERJA', 'BAGIAN', 'DINAS'].includes(h));
-    colDpc = headers.findIndex((h) => ['UNIT DPC', 'DPC', 'CABANG', 'UNIT ORGANISASI'].includes(h));
+    colWorkUnit = headers.findIndex((h) => ['UNIT KERJA', 'UNIT', 'BAGIAN', 'DINAS'].includes(h));
+    colDpc = headers.findIndex((h) => ['DPC', 'UNIT DPC', 'CABANG', 'UNIT ORGANISASI'].includes(h));
     break;
   }
 
@@ -204,6 +212,7 @@ export function parseMemberSheetRows(rawRows: unknown[][]): {
     const fullName = cleanCell(raw[colName]);
     const nipp = colNipp >= 0 ? cleanCell(raw[colNipp]) : '';
     const jobPosition = colJob >= 0 ? cleanCell(raw[colJob]) : '';
+    const kedudukan = colKedudukan >= 0 ? cleanCell(raw[colKedudukan]) : '';
     const birthRaw = colBirth >= 0 ? raw[colBirth] : null;
     const birthRawText = cleanCell(birthRaw);
     const workUnit = colWorkUnit >= 0 ? cleanCell(raw[colWorkUnit]) : '';
@@ -225,6 +234,7 @@ export function parseMemberSheetRows(rawRows: unknown[][]): {
       full_name: fullName,
       nipp,
       job_position: jobPosition,
+      kedudukan,
       birth_date: parseFlexibleDate(birthRaw),
       birth_date_raw: birthRawText,
       work_unit: workUnit,

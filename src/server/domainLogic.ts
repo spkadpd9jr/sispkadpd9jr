@@ -225,24 +225,6 @@ export function isVoterGroupEligibleForScope(
   return voterGroup === scope;
 }
 
-export function sanitizeSubmissionForAuditOrPublic(input: {
-  ticketCode: string;
-  category: string;
-  isAnonymous: boolean;
-  status: string;
-  submitterUserId?: number | null;
-  submitterContactNote?: string | null;
-}) {
-  return {
-    ticketCode: input.ticketCode,
-    category: input.category,
-    isAnonymous: input.isAnonymous,
-    status: input.status,
-    // Strictly never expose submitterUserId or contact note in anonymous mode
-    hasReporterIdentity: !input.isAnonymous && input.submitterUserId != null,
-  };
-}
-
 export function formatLetterNumberPattern(
   pattern: string,
   params: {
@@ -351,71 +333,6 @@ export function isCorrespondenceRecipientMatch(
 
 export function cleanPlaceholderLabel(label: string): string {
   return label.replace(/\s*\(Placeholder(?:\s+Jabatan)?\)\s*/gi, ' ').trim();
-}
-
-export interface SubmissionAccessRow {
-  targetUnitId: number | null;
-  targetUnitType: UnitType | null;
-  assignedToUserId: number | null;
-  submitterUserId?: number | null;
-  isAnonymous?: boolean;
-}
-
-export function canUserManageSubmission(
-  ctx: AccessContext,
-  sub: Pick<SubmissionAccessRow, 'targetUnitId' | 'targetUnitType'>
-): boolean {
-  if (!hasPermission(ctx, 'submissions:manage')) {
-    return false;
-  }
-  const roleCodes = ctx.roles.map((r) => r.roleCode);
-  if (roleCodes.includes('superadmin')) {
-    return true;
-  }
-  const hasGlobalPetugas = ctx.roles.some(
-    (r) => r.roleCode === 'petugas_aspirasi' && (r.unitId === null || r.unitType === 'DPD')
-  );
-  if (hasGlobalPetugas) {
-    return true;
-  }
-  const isDpdReceiver = ctx.roles.some(
-    (r) =>
-      r.unitType === 'DPD' &&
-      ['ketua_dpd', 'sekretaris_dpd', 'wakil_ketua_dpd', 'pengurus_dpd'].includes(r.roleCode)
-  );
-  if (isDpdReceiver && (sub.targetUnitType === 'DPD' || sub.targetUnitId === null)) {
-    return true;
-  }
-  if (sub.targetUnitId !== null) {
-    return ctx.roles.some((r) => r.unitId === sub.targetUnitId);
-  }
-  return false;
-}
-
-export function canUserViewSubmission(ctx: AccessContext, sub: SubmissionAccessRow): boolean {
-  if (canUserManageSubmission(ctx, sub)) {
-    return true;
-  }
-  if (hasPermission(ctx, 'submissions:view_assigned') && sub.assignedToUserId === ctx.userId) {
-    return true;
-  }
-  if (!sub.isAnonymous && sub.submitterUserId === ctx.userId) {
-    return true;
-  }
-  return false;
-}
-
-export function canUserHandleSubmission(
-  ctx: AccessContext,
-  sub: Pick<SubmissionAccessRow, 'targetUnitId' | 'targetUnitType' | 'assignedToUserId'>
-): boolean {
-  if (canUserManageSubmission(ctx, sub)) {
-    return true;
-  }
-  if (hasPermission(ctx, 'submissions:view_assigned') && sub.assignedToUserId === ctx.userId) {
-    return true;
-  }
-  return false;
 }
 
 export interface ValidateCorrespondenceInput {

@@ -1,16 +1,15 @@
 import { Router } from 'express';
+import ExcelJS from 'exceljs';
 import { z } from 'zod';
 import { isUniqueViolation, nowSqlTimestamp, pgDb, withTransaction } from '../pgDb';
 import { requireAuth, requirePermission } from '../authMiddleware';
 import {
   canAccessUnit,
-  canUserHandleSubmission,
   cleanPlaceholderLabel,
   getAssignedUnitIds,
   hasGlobalDpdScope,
   hasPermission,
 } from '../domainLogic';
-import type { UnitType } from '../../shared/types';
 import { generateRandomCode, generateRandomToken, hashPassword, sha256Hex } from '../security';
 import { createInternalNotification, writeAuditLog } from '../audit';
 import {
@@ -19,6 +18,12 @@ import {
   normalizeMemberNumber,
   type MemberCodeCandidate,
 } from '../../shared/memberCode';
+import {
+  buildMemberExportFilename,
+  buildNominatifHeader,
+  EMPTY_WORK_UNIT_FILTER,
+  formatBirthDateDDMMYYYY,
+} from '../../shared/memberExport';
 import { buildUnitCodeFromName } from '../../shared/memberImport';
 import {
   estimateDataUrlBytes,
@@ -107,27 +112,6 @@ adminRoutes.get('/dashboard-summary', async (req, res) => {
       )?.cnt ?? 0
     );
 
-    let assignedSubmissionsCount: number | null = null;
-    if (hasPermission(ctx, 'submissions:manage') || hasPermission(ctx, 'submissions:view_assigned')) {
-      const openSubs = await pgDb.queryAll<{
-        target_unit_id: number | null;
-        assigned_to_user_id: number | null;
-        unit_type: UnitType | null;
-      }>(
-        `SELECT s.target_unit_id, s.assigned_to_user_id, ou.unit_type
-         FROM submissions s
-         LEFT JOIN organizational_units ou ON ou.id = s.target_unit_id
-         WHERE s.status IN ('baru', 'ditinjau', 'diproses', 'menunggu_informasi')`
-      );
-      assignedSubmissionsCount = openSubs.filter((s) =>
-        canUserHandleSubmission(ctx, {
-          targetUnitId: s.target_unit_id != null ? Number(s.target_unit_id) : null,
-          targetUnitType: s.unit_type,
-          assignedToUserId: s.assigned_to_user_id != null ? Number(s.assigned_to_user_id) : null,
-        })
-      ).length;
-    }
-
     const roadmapCfg = await pgDb.queryOne<{ value_json: string }>(
       `SELECT value_json FROM system_configs WHERE key = 'roadmap_status'`
     );
@@ -141,7 +125,6 @@ adminRoutes.get('/dashboard-summary', async (req, res) => {
         openMeetingsCount,
         openActionItems,
         unreadNotifications,
-        assignedSubmissionsCount,
       },
       roadmap: roadmapCfg ? JSON.parse(roadmapCfg.value_json) : null,
     });
@@ -870,10 +853,10 @@ adminRoutes.get('/members', requirePermission('members:view'), async (req, res) 
     }
     if (q) {
       where.push(
-        `(m.full_name ILIKE ? OR m.internal_code ILIKE ? OR COALESCE(m.official_number_placeholder, '') ILIKE ? OR ou.name ILIKE ? OR ou.code ILIKE ? OR COALESCE(m.job_position, '') ILIKE ? OR COALESCE(m.work_unit, '') ILIKE ?)`
+        `(m.full_name ILIKE ? OR m.internal_code ILIKE ? OR COALESCE(m.official_number_placeholder, '') ILIKE ? OR ou.name ILIKE ? OR ou.code ILIKE ? OR COALESCE(m.job_position, '') ILIKE ? OR COALESCE(m.kedudukan, '') ILIKE ? OR COALESCE(m.work_unit, '') ILIKE ?)`
       );
       const likeQ = `%${q}%`;
-      params.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
+      params.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
     }
 
     const rows = await pgDb.queryAll(
@@ -885,14 +868,218 @@ adminRoutes.get('/members', requirePermission('members:view'), async (req, res) 
        JOIN organizational_units ou ON ou.id = m.unit_id
        LEFT JOIN users u ON u.member_id = m.id
        WHERE ${where.join(' AND ')}
-       ORDER BY m.id DESC
-       LIMIT 1000`,
+       ORDER BY m.id DESC`,
       params
     );
     res.json({ members: rows });
   } catch (err) {
     console.error('[GET /members]', err instanceof Error ? err.message : err);
     res.status(500).json({ error: 'Gagal memuat data anggota.' });
+  }
+});
+
+adminRoutes.get('/members/export/xlsx', requirePermission('members:view'), async (req, res) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const unitId = req.query.unitId ? Number(req.query.unitId) : null;
+    const workUnit = typeof req.query.workUnit === 'string' ? req.query.workUnit.trim() : '';
+
+    if (unitId !== null && (!Number.isInteger(unitId) || unitId <= 0)) {
+      res.status(400).json({ error: 'Filter unit tidak valid.' });
+      return;
+    }
+
+    const where: string[] = ['1=1'];
+    const params: unknown[] = [];
+
+    let scopedUnitIds: number[] = [];
+    if (!hasGlobalDpdScope(req.accessCtx!)) {
+      scopedUnitIds = getAssignedUnitIds(req.accessCtx!);
+      if (scopedUnitIds.length === 0) {
+        res.status(403).json({ error: 'Tidak ada cakupan unit pada akun Anda.' });
+        return;
+      }
+      if (unitId !== null && !scopedUnitIds.includes(unitId)) {
+        res.status(403).json({ error: 'Tidak berhak mengekspor data anggota di luar unit Anda.' });
+        return;
+      }
+      where.push(`m.unit_id IN (${scopedUnitIds.map(() => '?').join(',')})`);
+      params.push(...scopedUnitIds);
+    }
+
+    let selectedUnitName: string | null = null;
+    let selectedUnitType: 'DPD' | 'DPC' | null = null;
+    const effectiveUnitId = unitId !== null ? unitId : scopedUnitIds.length === 1 ? scopedUnitIds[0] : null;
+    if (unitId !== null) {
+      where.push(`m.unit_id = ?`);
+      params.push(unitId);
+    }
+    if (effectiveUnitId !== null) {
+      const uRow = await pgDb.queryOne<{ name: string; unit_type: 'DPD' | 'DPC' }>(
+        `SELECT name, unit_type FROM organizational_units WHERE id = ?`,
+        [effectiveUnitId]
+      );
+      if (uRow?.name) {
+        selectedUnitName = uRow.name;
+        selectedUnitType = uRow.unit_type;
+      }
+    }
+
+    if (workUnit === EMPTY_WORK_UNIT_FILTER) {
+      where.push(`COALESCE(TRIM(m.work_unit), '') = ''`);
+    } else if (workUnit) {
+      where.push(`LOWER(TRIM(COALESCE(m.work_unit, ''))) = LOWER(TRIM(?))`);
+      params.push(workUnit);
+    }
+
+    if (q) {
+      where.push(
+        `(m.full_name ILIKE ? OR m.internal_code ILIKE ? OR COALESCE(m.official_number_placeholder, '') ILIKE ? OR ou.name ILIKE ? OR ou.code ILIKE ? OR COALESCE(m.job_position, '') ILIKE ? OR COALESCE(m.kedudukan, '') ILIKE ? OR COALESCE(m.work_unit, '') ILIKE ?)`
+      );
+      const likeQ = `%${q}%`;
+      params.push(likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ, likeQ);
+    }
+
+    const rows = await pgDb.queryAll<{
+      id: number;
+      internal_code: string;
+      official_number_placeholder: string | null;
+      full_name: string;
+      job_position: string | null;
+      kedudukan: string | null;
+      birth_date: string | null;
+      work_unit: string | null;
+      unit_name: string;
+    }>(
+      `SELECT m.id, m.internal_code, m.official_number_placeholder, m.full_name,
+              m.job_position, m.kedudukan, m.birth_date, m.work_unit,
+              ou.name AS unit_name
+       FROM members m
+       JOIN organizational_units ou ON ou.id = m.unit_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY CASE WHEN ou.unit_type = 'DPD' THEN 0 ELSE 1 END, ou.name ASC, m.full_name ASC`,
+      params
+    );
+
+    const workUnitLabel =
+      workUnit === EMPTY_WORK_UNIT_FILTER
+        ? 'Belum Diisi'
+        : workUnit || 'Semua Unit Kerja';
+    const banner = buildNominatifHeader(selectedUnitName, selectedUnitType);
+
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet('Data Anggota');
+
+    const titleRow = ws.addRow([banner.title]);
+    ws.mergeCells('A1:H1');
+    titleRow.height = 26;
+    for (let c = 1; c <= 8; c++) {
+      const cell = titleRow.getCell(c);
+      cell.font = { name: 'Calibri', bold: true, size: 13, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF182B59' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    }
+
+    const subtitleRow = ws.addRow([banner.subtitle]);
+    ws.mergeCells('A2:H2');
+    subtitleRow.height = 20;
+    for (let c = 1; c <= 8; c++) {
+      const cell = subtitleRow.getCell(c);
+      cell.font = { name: 'Calibri', italic: true, size: 10, color: { argb: 'FFFFFFFF' } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF182B59' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    }
+
+    const spacerRow = ws.addRow([]);
+    spacerRow.height = 8;
+
+    const headerRow = ws.addRow([
+      'No',
+      'Nipp',
+      'Nama',
+      'Jabatan',
+      'Kedudukan',
+      'Unit Kerja',
+      'Tgl Lahir',
+      'DPC',
+    ]);
+    headerRow.height = 24;
+    for (let c = 1; c <= 8; c++) {
+      const cell = headerRow.getCell(c);
+      cell.font = { name: 'Calibri', bold: true, color: { argb: 'FFFFFFFF' }, size: 10 };
+      cell.fill = {
+        type: 'pattern',
+        pattern: 'solid',
+        fgColor: { argb: 'FF1E3A6E' },
+      };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      };
+    }
+    ws.autoFilter = 'A4:H4';
+
+    rows.forEach((m, index) => {
+      const dataRow = ws.addRow([
+        index + 1,
+        getMemberDisplayCode({
+          internal_code: m.internal_code,
+          official_number_placeholder: m.official_number_placeholder,
+        }),
+        m.full_name,
+        m.job_position || '',
+        m.kedudukan || '',
+        m.work_unit || '',
+        formatBirthDateDDMMYYYY(m.birth_date),
+        m.unit_name,
+      ]);
+      dataRow.height = 20;
+      for (let c = 1; c <= 8; c++) {
+        const cell = dataRow.getCell(c);
+        cell.font = { name: 'Calibri', size: 10, color: { argb: 'FF0F172A' } };
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal: c === 1 || c === 2 || c === 7 || c === 8 ? 'center' : 'left',
+        };
+        cell.border = {
+          top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+          right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        };
+      }
+    });
+
+    const widths = [6, 14, 30, 24, 22, 22, 14, 22];
+    widths.forEach((w, idx) => {
+      ws.getColumn(idx + 1).width = w;
+    });
+
+    const filename = buildMemberExportFilename({
+      unitLabel: selectedUnitName,
+      workUnit: workUnit || null,
+    });
+
+    await writeAuditLog(pgDb, {
+      actorUserId: req.authUser!.id,
+      actorLabel: req.authUser!.username,
+      action: 'EKSPOR_ANGGOTA_XLSX',
+      entityType: 'members',
+      unitId,
+      outcome: 'berhasil',
+      summary: `Mengekspor ${rows.length} data anggota ke Excel (${selectedUnitName || 'DPD 9 JEMBER'} · ${workUnitLabel}).`,
+    });
+
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    await wb.xlsx.write(res);
+    res.end();
+  } catch (err) {
+    console.error('[GET /members/export/xlsx]', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Gagal mengekspor data anggota ke Excel.' });
   }
 });
 
@@ -906,6 +1093,7 @@ const memberSchema = z.object({
   phone_private: z.string().trim().max(32).optional(),
   address_private: z.string().trim().max(240).optional(),
   job_position: z.string().trim().max(160).optional(),
+  kedudukan: z.string().trim().max(160).optional(),
   birth_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('')).nullable(),
   work_unit: z.string().trim().max(100).optional(),
   is_public_profile: z.boolean().default(false),
@@ -947,9 +1135,9 @@ adminRoutes.post('/members', requirePermission('members:create'), async (req, re
       memberId = await pgDb.insertReturningId(
         `INSERT INTO members
          (internal_code, official_number_placeholder, full_name, unit_id, membership_status, join_date,
-          email_private, phone_private, address_private, job_position, birth_date, work_unit,
+          email_private, phone_private, address_private, job_position, kedudukan, birth_date, work_unit,
           is_public_profile, public_display_name, public_bio, is_dummy, created_by, updated_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           internalCode,
           officialNo,
@@ -961,6 +1149,7 @@ adminRoutes.post('/members', requirePermission('members:create'), async (req, re
           d.phone_private || null,
           d.address_private || null,
           d.job_position || null,
+          d.kedudukan || null,
           d.birth_date || null,
           d.work_unit || null,
           d.is_public_profile ? 1 : 0,
@@ -1049,7 +1238,7 @@ adminRoutes.put('/members/:id', requirePermission('members:update'), async (req,
       await pgDb.exec(
         `UPDATE members
          SET full_name = ?, official_number_placeholder = ?, unit_id = ?, membership_status = ?, join_date = ?,
-             email_private = ?, phone_private = ?, address_private = ?, job_position = ?, birth_date = ?, work_unit = ?,
+             email_private = ?, phone_private = ?, address_private = ?, job_position = ?, kedudukan = ?, birth_date = ?, work_unit = ?,
              is_public_profile = ?, public_display_name = ?, public_bio = ?, is_dummy = ?, updated_by = ?, updated_at = ?
          WHERE id = ?`,
         [
@@ -1062,6 +1251,7 @@ adminRoutes.put('/members/:id', requirePermission('members:update'), async (req,
           d.phone_private !== undefined ? d.phone_private || null : existing.phone_private,
           d.address_private !== undefined ? d.address_private || null : existing.address_private,
           d.job_position !== undefined ? d.job_position || null : existing.job_position,
+          d.kedudukan !== undefined ? d.kedudukan || null : existing.kedudukan,
           d.birth_date !== undefined ? d.birth_date || null : existing.birth_date,
           d.work_unit !== undefined ? d.work_unit || null : existing.work_unit,
           d.is_public_profile !== undefined ? (d.is_public_profile ? 1 : 0) : existing.is_public_profile,
@@ -1108,6 +1298,7 @@ const importMemberRowSchema = z.object({
   full_name: z.string().trim().min(2).max(120),
   nipp: z.string().trim().max(60).optional().default(''),
   job_position: z.string().trim().max(160).optional().default(''),
+  kedudukan: z.string().trim().max(160).optional().default(''),
   birth_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   work_unit: z.string().trim().max(100).optional().default(''),
   unit_dpc_name: z.string().trim().max(120).optional().default(''),
@@ -1209,14 +1400,15 @@ adminRoutes.post('/members/import', requirePermission('members:create'), async (
         await tx.exec(
           `INSERT INTO members
            (internal_code, official_number_placeholder, full_name, unit_id, membership_status,
-            job_position, birth_date, work_unit, is_public_profile, is_dummy, created_by, updated_by)
-           VALUES (?, ?, ?, ?, 'aktif', ?, ?, ?, 0, 0, ?, ?)`,
+            job_position, kedudukan, birth_date, work_unit, is_public_profile, is_dummy, created_by, updated_by)
+           VALUES (?, ?, ?, ?, 'aktif', ?, ?, ?, ?, 0, 0, ?, ?)`,
           [
             internalCode,
             normalizedNipp,
             row.full_name,
             resolvedUnitId,
             row.job_position || null,
+            row.kedudukan || null,
             row.birth_date || null,
             row.work_unit || null,
             req.authUser!.id,

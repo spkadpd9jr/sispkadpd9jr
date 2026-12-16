@@ -5,7 +5,6 @@ import {
   Calendar,
   FileCheck2,
   Landmark,
-  ShieldCheck,
   Sparkles,
   Users,
   Vote,
@@ -31,7 +30,6 @@ interface SummaryResponse {
     openMeetingsCount: number | null;
     openActionItems: number;
     unreadNotifications: number;
-    assignedSubmissionsCount: number | null;
   };
   roadmap: {
     koorbidDashboard?: { title: string; status: string; note: string };
@@ -128,16 +126,6 @@ export function OverviewPanel({ user, onNavigateTab }: Props) {
       accentBg: 'bg-blue-50',
       accentRing: 'ring-blue-200/70',
       hint: 'Pemilihan berjalan',
-    },
-    {
-      show: data.metrics.assignedSubmissionsCount !== null,
-      label: 'Aspirasi Terbuka',
-      value: data.metrics.assignedSubmissionsCount,
-      tab: 'submissions',
-      icon: <ShieldCheck className="w-4 h-4 text-[#0284C7]" />,
-      accentBg: 'bg-sky-50',
-      accentRing: 'ring-sky-200/70',
-      hint: 'Tiket ditindaklanjuti',
     },
     {
       show: data.metrics.openMeetingsCount !== null,
@@ -256,7 +244,7 @@ export function OverviewPanel({ user, onNavigateTab }: Props) {
           { label: 'Kelola Publikasi & Agenda', tab: 'content' as DashboardTab, desc: 'Berita DPD/DPC & foto kegiatan' },
           { label: 'Ringkasan Keuangan', tab: 'finance' as DashboardTab, desc: 'Pemasukan, pengeluaran & saldo' },
           { label: 'Surat & Rapat Internal', tab: 'operations' as DashboardTab, desc: 'Arsip surat & tindak lanjut' },
-          { label: 'Kanal Aspirasi', tab: 'submissions' as DashboardTab, desc: 'Pantau & tindak lanjuti tiket' },
+          { label: 'Manajemen Data', tab: 'members' as DashboardTab, desc: 'Anggota, periode & unit DPD/DPC' },
         ].map((item) => (
           <button
             key={item.tab}

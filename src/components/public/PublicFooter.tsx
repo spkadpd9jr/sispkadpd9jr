@@ -49,7 +49,7 @@ export function PublicFooter({
               </div>
             </button>
             <p className="text-sm text-slate-400 leading-relaxed max-w-sm">
-              Sistem Informasi dan Administrasi Organisasi SPKA Dewan Pengurus Daerah 9 Jember untuk publikasi resmi, tata kelola kepengurusan, transparansi keuangan, serta kanal aspirasi anggota.
+              Sistem Informasi dan Administrasi Organisasi SPKA Dewan Pengurus Daerah 9 Jember untuk publikasi resmi, tata kelola kepengurusan, serta transparansi keuangan organisasi.
             </p>
             <div className="pt-2 space-y-2 text-xs text-slate-400">
               {address && (
@@ -77,7 +77,6 @@ export function PublicFooter({
                   ['publikasi', 'Publikasi'],
                   ['struktur', 'Struktur Organisasi'],
                   ['keuangan', 'Keuangan'],
-                  ['aspirasi', 'Kanal Aspirasi'],
                 ] as Array<[PublicTab, string]>
               ).map(([id, label]) => (
                 <li key={id}>

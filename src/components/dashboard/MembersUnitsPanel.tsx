@@ -6,6 +6,7 @@ import {
   Camera,
   ChevronDown,
   ChevronUp,
+  Download,
   FileSpreadsheet,
   Pencil,
   Plus,
@@ -15,11 +16,15 @@ import {
 import { apiRequest } from '../../lib/api';
 import { formatTanggal, statusLabel } from '../../lib/format';
 import { findDuplicateMemberCode, getMemberDisplayCode } from '../../shared/memberCode';
+import { formatBirthDateDDMMYYYY } from '../../shared/memberExport';
 import { classifyBoardHierarchy } from '../../shared/orgHierarchy';
 import { getPeriodRemainingIndicator } from '../../shared/periodStatus';
 import type { AuthUser, LeadershipPeriod, OrganizationalUnit } from '../../shared/types';
+import { MemberExportModal } from './MemberExportModal';
 import { MemberImportModal } from './MemberImportModal';
 import { SearchableMemberSelect } from './SearchableMemberSelect';
+
+const MEMBERS_PAGE_SIZE = 50;
 
 interface MemberRow {
   id: number;
@@ -34,6 +39,7 @@ interface MemberRow {
   phone_private: string | null;
   address_private: string | null;
   job_position?: string | null;
+  kedudukan?: string | null;
   birth_date?: string | null;
   work_unit?: string | null;
   is_public_profile: number;
@@ -88,14 +94,21 @@ export function MembersUnitsPanel({ user }: Props) {
   const [allMembers, setAllMembers] = useState<MemberRow[]>([]);
   const [appointments, setAppointments] = useState<AppointmentRow[]>([]);
   const [searchQ, setSearchQ] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
   const [memberSort, setMemberSort] = useState<
     | 'default'
-    | 'name_asc'
-    | 'name_desc'
     | 'nipp_asc'
     | 'nipp_desc'
+    | 'name_asc'
+    | 'name_desc'
+    | 'job_asc'
+    | 'job_desc'
+    | 'kedudukan_asc'
+    | 'kedudukan_desc'
     | 'work_unit_asc'
     | 'work_unit_desc'
+    | 'birth_date_asc'
+    | 'birth_date_desc'
     | 'unit_dpc_asc'
     | 'unit_dpc_desc'
   >('default');
@@ -105,6 +118,7 @@ export function MembersUnitsPanel({ user }: Props) {
   // Member Create/Edit Form
   const [showMemberForm, setShowMemberForm] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
+  const [showExportModal, setShowExportModal] = useState(false);
   const [editingMemberId, setEditingMemberId] = useState<number | null>(null);
   const [confirmDeleteMemberId, setConfirmDeleteMemberId] = useState<number | null>(null);
   const [mName, setMName] = useState('');
@@ -112,6 +126,7 @@ export function MembersUnitsPanel({ user }: Props) {
   const [mUnitId, setMUnitId] = useState<number>(user.primaryUnitId || 1);
   const [mStatus, setMStatus] = useState<'calon' | 'aktif' | 'nonaktif' | 'demisioner'>('aktif');
   const [mJobPosition, setMJobPosition] = useState('');
+  const [mKedudukan, setMKedudukan] = useState('');
   const [mBirthDate, setMBirthDate] = useState('');
   const [mWorkUnit, setMWorkUnit] = useState('');
   const [mEmail, setMEmail] = useState('');
@@ -156,6 +171,7 @@ export function MembersUnitsPanel({ user }: Props) {
   const [appStatus, setAppStatus] = useState<'aktif' | 'selesai'>('aktif');
   const [appPublic, setAppPublic] = useState(false);
 
+  const canViewMembers = user.permissions.includes('members:view');
   const canCreateMember = user.permissions.includes('members:create');
   const canUpdateMember = user.permissions.includes('members:update');
   const canDeleteMember =
@@ -173,24 +189,21 @@ export function MembersUnitsPanel({ user }: Props) {
   async function loadAll() {
     setLoading(true);
     try {
-      const canViewMembers = user.permissions.includes('members:view');
-      const [uRes, pRes, mRes, allMRes, aRes] = await Promise.all([
+      const canView = user.permissions.includes('members:view');
+      const [uRes, pRes, allMRes, aRes] = await Promise.all([
         apiRequest<{ units: OrganizationalUnit[] }>('/api/internal/units'),
         apiRequest<{ periods: LeadershipPeriod[] }>('/api/internal/periods'),
-        canViewMembers
-          ? apiRequest<{ members: MemberRow[] }>(`/api/internal/members?q=${encodeURIComponent(searchQ)}`)
-          : Promise.resolve({ members: [] }),
-        canViewMembers && searchQ.trim()
+        canView
           ? apiRequest<{ members: MemberRow[] }>('/api/internal/members')
-          : Promise.resolve(null),
-        canViewMembers || user.permissions.includes('units:view')
+          : Promise.resolve({ members: [] }),
+        canView || user.permissions.includes('units:view')
           ? apiRequest<{ appointments: AppointmentRow[] }>('/api/internal/appointments')
           : Promise.resolve({ appointments: [] }),
       ]);
-      const fullMemberList = allMRes ? allMRes.members : mRes.members;
+      const fullMemberList = allMRes.members;
       setUnits(uRes.units);
       setPeriods(pRes.periods);
-      setMembers(mRes.members);
+      setMembers(fullMemberList);
       setAllMembers(fullMemberList);
       setAppointments(aRes.appointments);
       if (fullMemberList.length > 0 && appMemberId === 0) {
@@ -212,22 +225,60 @@ export function MembersUnitsPanel({ user }: Props) {
 
   useEffect(() => {
     loadAll();
-  }, [searchQ]);
+  }, []);
+
+  const filteredMembers = useMemo(() => {
+    const qLower = searchQ.trim().toLowerCase();
+    const base = allMembers.length > 0 ? allMembers : members;
+    if (!qLower) return base;
+    return base.filter((m) => {
+      const haystack = [
+        m.full_name,
+        m.internal_code,
+        m.official_number_placeholder || '',
+        m.unit_name,
+        m.job_position || '',
+        m.kedudukan || '',
+        m.work_unit || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(qLower);
+    });
+  }, [allMembers, members, searchQ]);
 
   const sortedMembers = useMemo(() => {
-    if (memberSort === 'default') return members;
-    return [...members].sort((a, b) => {
+    if (memberSort === 'default') return filteredMembers;
+    return [...filteredMembers].sort((a, b) => {
       if (memberSort === 'name_asc') {
         return a.full_name.localeCompare(b.full_name, 'id', { sensitivity: 'base' });
       }
       if (memberSort === 'name_desc') {
         return b.full_name.localeCompare(a.full_name, 'id', { sensitivity: 'base' });
       }
+      if (memberSort === 'job_asc') {
+        return (a.job_position || '').localeCompare(b.job_position || '', 'id', { sensitivity: 'base' });
+      }
+      if (memberSort === 'job_desc') {
+        return (b.job_position || '').localeCompare(a.job_position || '', 'id', { sensitivity: 'base' });
+      }
+      if (memberSort === 'kedudukan_asc') {
+        return (a.kedudukan || '').localeCompare(b.kedudukan || '', 'id', { sensitivity: 'base' });
+      }
+      if (memberSort === 'kedudukan_desc') {
+        return (b.kedudukan || '').localeCompare(a.kedudukan || '', 'id', { sensitivity: 'base' });
+      }
       if (memberSort === 'work_unit_asc') {
         return (a.work_unit || '').localeCompare(b.work_unit || '', 'id', { sensitivity: 'base' });
       }
       if (memberSort === 'work_unit_desc') {
         return (b.work_unit || '').localeCompare(a.work_unit || '', 'id', { sensitivity: 'base' });
+      }
+      if (memberSort === 'birth_date_asc') {
+        return (a.birth_date || '').localeCompare(b.birth_date || '', 'id', { sensitivity: 'base' });
+      }
+      if (memberSort === 'birth_date_desc') {
+        return (b.birth_date || '').localeCompare(a.birth_date || '', 'id', { sensitivity: 'base' });
       }
       if (memberSort === 'unit_dpc_asc') {
         return (a.unit_name || '').localeCompare(b.unit_name || '', 'id', { sensitivity: 'base' });
@@ -242,7 +293,42 @@ export function MembersUnitsPanel({ user }: Props) {
       }
       return codeB.localeCompare(codeA, 'id', { numeric: true, sensitivity: 'base' });
     });
-  }, [members, memberSort]);
+  }, [filteredMembers, memberSort]);
+
+  const totalFilteredMembers = sortedMembers.length;
+  const totalPages = Math.max(1, Math.ceil(totalFilteredMembers / MEMBERS_PAGE_SIZE));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQ, memberSort]);
+
+  useEffect(() => {
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [currentPage, totalPages]);
+
+  const paginatedMembers = useMemo(() => {
+    const start = (safeCurrentPage - 1) * MEMBERS_PAGE_SIZE;
+    return sortedMembers.slice(start, start + MEMBERS_PAGE_SIZE);
+  }, [sortedMembers, safeCurrentPage]);
+
+  const pageNumbers = useMemo(() => {
+    const pages: Array<number | 'ellipsis'> = [];
+    if (totalPages <= 7) {
+      for (let i = 1; i <= totalPages; i++) pages.push(i);
+      return pages;
+    }
+    pages.push(1);
+    if (safeCurrentPage > 3) pages.push('ellipsis');
+    const start = Math.max(2, safeCurrentPage - 1);
+    const end = Math.min(totalPages - 1, safeCurrentPage + 1);
+    for (let i = start; i <= end; i++) pages.push(i);
+    if (safeCurrentPage < totalPages - 2) pages.push('ellipsis');
+    pages.push(totalPages);
+    return pages;
+  }, [totalPages, safeCurrentPage]);
 
   const appointmentMemberOptions = useMemo(() => {
     const source = allMembers.length > 0 ? allMembers : members;
@@ -251,13 +337,21 @@ export function MembersUnitsPanel({ user }: Props) {
     );
   }, [allMembers, members]);
 
-  function toggleHeaderSort(field: 'nipp' | 'name' | 'work_unit' | 'unit_dpc') {
+  function toggleHeaderSort(
+    field: 'nipp' | 'name' | 'job' | 'kedudukan' | 'work_unit' | 'birth_date' | 'unit_dpc'
+  ) {
     if (field === 'nipp') {
       setMemberSort((prev) => (prev === 'nipp_asc' ? 'nipp_desc' : 'nipp_asc'));
     } else if (field === 'name') {
       setMemberSort((prev) => (prev === 'name_asc' ? 'name_desc' : 'name_asc'));
+    } else if (field === 'job') {
+      setMemberSort((prev) => (prev === 'job_asc' ? 'job_desc' : 'job_asc'));
+    } else if (field === 'kedudukan') {
+      setMemberSort((prev) => (prev === 'kedudukan_asc' ? 'kedudukan_desc' : 'kedudukan_asc'));
     } else if (field === 'work_unit') {
       setMemberSort((prev) => (prev === 'work_unit_asc' ? 'work_unit_desc' : 'work_unit_asc'));
+    } else if (field === 'birth_date') {
+      setMemberSort((prev) => (prev === 'birth_date_asc' ? 'birth_date_desc' : 'birth_date_asc'));
     } else {
       setMemberSort((prev) => (prev === 'unit_dpc_asc' ? 'unit_dpc_desc' : 'unit_dpc_asc'));
     }
@@ -270,6 +364,7 @@ export function MembersUnitsPanel({ user }: Props) {
     setMUnitId(user.primaryUnitId || 1);
     setMStatus('aktif');
     setMJobPosition('');
+    setMKedudukan('');
     setMBirthDate('');
     setMWorkUnit('');
     setMEmail('');
@@ -291,6 +386,7 @@ export function MembersUnitsPanel({ user }: Props) {
     setMUnitId(m.unit_id);
     setMStatus(m.membership_status);
     setMJobPosition(m.job_position || '');
+    setMKedudukan(m.kedudukan || '');
     setMBirthDate(m.birth_date || '');
     setMWorkUnit(m.work_unit || '');
     setMEmail(m.email_private || '');
@@ -389,6 +485,7 @@ export function MembersUnitsPanel({ user }: Props) {
       unit_id: mUnitId,
       membership_status: mStatus,
       job_position: mJobPosition,
+      kedudukan: mKedudukan,
       birth_date: mBirthDate || null,
       work_unit: mWorkUnit,
       email_private: mEmail,
@@ -751,39 +848,65 @@ export function MembersUnitsPanel({ user }: Props) {
               />
             </div>
 
-            {canCreateMember && (
+            {(canViewMembers || canCreateMember) && (
               <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowImportModal(true)}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-white border border-[#182B59]/30 text-[#182B59] rounded-md hover:bg-slate-50 whitespace-nowrap"
-                >
-                  <FileSpreadsheet className="w-4 h-4" />
-                  Impor Excel / CSV
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (showMemberForm) {
-                      resetMemberForm();
-                    } else {
-                      setEditingMemberId(null);
-                      setShowMemberForm(true);
-                    }
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#182B59] text-white rounded-md hover:bg-[#112044] whitespace-nowrap"
-                >
-                  <Plus className="w-4 h-4" />
-                  {showMemberForm ? 'Tutup Form' : 'Tambah Profil Anggota'}
-                </button>
+                {canViewMembers && (
+                  <button
+                    type="button"
+                    onClick={() => setShowExportModal(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-white border border-emerald-700/30 text-emerald-800 rounded-md hover:bg-emerald-50 whitespace-nowrap"
+                  >
+                    <Download className="w-4 h-4" />
+                    Export Excel
+                  </button>
+                )}
+                {canCreateMember && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setShowImportModal(true)}
+                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-white border border-[#182B59]/30 text-[#182B59] rounded-md hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      Impor Excel / CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (showMemberForm) {
+                          resetMemberForm();
+                        } else {
+                          setEditingMemberId(null);
+                          setShowMemberForm(true);
+                        }
+                      }}
+                      className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#182B59] text-white rounded-md hover:bg-[#112044] whitespace-nowrap"
+                    >
+                      <Plus className="w-4 h-4" />
+                      {showMemberForm ? 'Tutup Form' : 'Tambah Profil Anggota'}
+                    </button>
+                  </>
+                )}
               </div>
             )}
           </div>
 
+          {showExportModal && (
+            <MemberExportModal
+              units={units}
+              members={allMembers.length > 0 ? allMembers : members}
+              isGlobalDpd={isGlobalDpd}
+              assignedUnitIds={assignedUnitIds}
+              activeSearchQuery={searchQ}
+              onClose={() => setShowExportModal(false)}
+              onExported={(msg) => setFeedback({ type: 'ok', msg })}
+            />
+          )}
+
           {showImportModal && (
             <MemberImportModal
               units={units}
-              existingMembers={members}
+              existingMembers={allMembers.length > 0 ? allMembers : members}
               isGlobalDpd={isGlobalDpd}
               defaultUnitId={user.primaryUnitId || 1}
               onClose={() => setShowImportModal(false)}
@@ -944,21 +1067,22 @@ export function MembersUnitsPanel({ user }: Props) {
                   )}
                 </div>
                 <div>
-                  <label className="block text-xs font-medium mb-1">Posisi / Jabatan (Opsional)</label>
+                  <label className="block text-xs font-medium mb-1">Jabatan (Opsional)</label>
                   <input
                     type="text"
                     value={mJobPosition}
                     onChange={(e) => setMJobPosition(e.target.value)}
-                    placeholder="Contoh: Masinis Muda / Teknisi Kereta Api"
+                    placeholder="Contoh: PPKP / Masinis Muda"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium mb-1">Tanggal Lahir (Opsional)</label>
+                  <label className="block text-xs font-medium mb-1">Kedudukan (Opsional)</label>
                   <input
-                    type="date"
-                    value={mBirthDate}
-                    onChange={(e) => setMBirthDate(e.target.value)}
+                    type="text"
+                    value={mKedudukan}
+                    onChange={(e) => setMKedudukan(e.target.value)}
+                    placeholder="Contoh: PUSDALOPKA / Stasiun Probolinggo"
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
                   />
                 </div>
@@ -969,6 +1093,15 @@ export function MembersUnitsPanel({ user }: Props) {
                     value={mWorkUnit}
                     onChange={(e) => setMWorkUnit(e.target.value)}
                     placeholder="Contoh: OPERASI, SARANA, JALAN REL"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Tanggal Lahir (Opsional)</label>
+                  <input
+                    type="date"
+                    value={mBirthDate}
+                    onChange={(e) => setMBirthDate(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
                   />
                 </div>
@@ -1047,209 +1180,320 @@ export function MembersUnitsPanel({ user }: Props) {
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             {loading ? (
               <div className="p-8 text-sm text-slate-500">Memuat data anggota...</div>
-            ) : members.length === 0 ? (
+            ) : sortedMembers.length === 0 ? (
               <div className="p-8 text-center text-sm text-slate-600">
-                Belum ada profil anggota dalam cakupan Anda. Gunakan tombol &quot;Tambah Profil Anggota&quot; untuk mencatat anggota pertama.
+                {searchQ.trim()
+                  ? `Tidak ada anggota yang cocok dengan pencarian "${searchQ.trim()}".`
+                  : 'Belum ada profil anggota dalam cakupan Anda. Gunakan tombol "Tambah Profil Anggota" untuk mencatat anggota pertama.'}
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full min-w-[1040px] text-sm text-left">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
-                    <tr>
-                      <th className="px-4 py-3 font-medium">
-                        <button
-                          type="button"
-                          onClick={() => toggleHeaderSort('nipp')}
-                          className="inline-flex items-center gap-1 hover:text-[#182B59] whitespace-nowrap"
-                          aria-label="Urutkan berdasarkan NIPP"
-                        >
-                          NIPP
-                          {memberSort === 'nipp_asc' ? (
-                            <ArrowUp className="w-3.5 h-3.5 text-[#182B59]" />
-                          ) : memberSort === 'nipp_desc' ? (
-                            <ArrowDown className="w-3.5 h-3.5 text-[#182B59]" />
-                          ) : (
-                            <ArrowUpDown className="w-3 h-3 text-slate-400" />
-                          )}
-                        </button>
-                      </th>
-                      <th className="px-4 py-3 font-medium">
-                        <button
-                          type="button"
-                          onClick={() => toggleHeaderSort('name')}
-                          className="inline-flex items-center gap-1 hover:text-[#182B59] whitespace-nowrap"
-                          aria-label="Urutkan berdasarkan Nama"
-                        >
-                          Nama
-                          {memberSort === 'name_asc' ? (
-                            <ArrowUp className="w-3.5 h-3.5 text-[#182B59]" />
-                          ) : memberSort === 'name_desc' ? (
-                            <ArrowDown className="w-3.5 h-3.5 text-[#182B59]" />
-                          ) : (
-                            <ArrowUpDown className="w-3 h-3 text-slate-400" />
-                          )}
-                        </button>
-                      </th>
-                      <th className="px-4 py-3 font-medium">Posisi / Jabatan</th>
-                      <th className="px-4 py-3 font-medium">Tgl Lahir</th>
-                      <th className="px-4 py-3 font-medium">
-                        <button
-                          type="button"
-                          onClick={() => toggleHeaderSort('work_unit')}
-                          className="inline-flex items-center gap-1 hover:text-[#182B59] whitespace-nowrap"
-                          aria-label="Urutkan berdasarkan Unit Kerja"
-                        >
-                          Unit Kerja
-                          {memberSort === 'work_unit_asc' ? (
-                            <ArrowUp className="w-3.5 h-3.5 text-[#182B59]" />
-                          ) : memberSort === 'work_unit_desc' ? (
-                            <ArrowDown className="w-3.5 h-3.5 text-[#182B59]" />
-                          ) : (
-                            <ArrowUpDown className="w-3 h-3 text-slate-400" />
-                          )}
-                        </button>
-                      </th>
-                      <th className="px-4 py-3 font-medium">
-                        <button
-                          type="button"
-                          onClick={() => toggleHeaderSort('unit_dpc')}
-                          className="inline-flex items-center gap-1 hover:text-[#182B59] whitespace-nowrap"
-                          aria-label="Urutkan berdasarkan Unit DPC"
-                        >
-                          Unit DPC
-                          {memberSort === 'unit_dpc_asc' ? (
-                            <ArrowUp className="w-3.5 h-3.5 text-[#182B59]" />
-                          ) : memberSort === 'unit_dpc_desc' ? (
-                            <ArrowDown className="w-3.5 h-3.5 text-[#182B59]" />
-                          ) : (
-                            <ArrowUpDown className="w-3 h-3 text-slate-400" />
-                          )}
-                        </button>
-                      </th>
-                      <th className="px-4 py-3 font-medium">Status</th>
-                      <th className="px-4 py-3 font-medium">Akun Login</th>
-                      <th className="px-4 py-3 font-medium">Visibilitas</th>
-                      {(canUpdateMember || canDeleteMember) && (
-                        <th className="px-4 py-3 font-medium text-right">Aksi</th>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200">
-                    {sortedMembers.map((m) => (
-                      <React.Fragment key={m.id}>
-                        <tr className="hover:bg-slate-50">
-                          <td className="px-4 py-3 font-mono text-xs text-slate-700 whitespace-nowrap">
-                            {getMemberDisplayCode(m)}
-                          </td>
-                          <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
-                            <div className="flex items-center gap-2.5">
-                              {m.avatar_data_url ? (
-                                <img
-                                  src={m.avatar_data_url}
-                                  alt={m.full_name}
-                                  className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0 bg-slate-100"
-                                />
-                              ) : (
-                                <span
-                                  aria-hidden="true"
-                                  className="w-8 h-8 rounded-full bg-[#182B59] text-white text-[10px] font-semibold inline-flex items-center justify-center shrink-0"
-                                >
-                                  {getMemberInitials(m.full_name)}
-                                </span>
-                              )}
-                              <span>
-                                {m.full_name}
-                                {m.is_dummy === 1 && <span className="ml-2 text-xs text-amber-700">(Dummy)</span>}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="px-4 py-3 text-xs text-slate-700">{m.job_position || '-'}</td>
-                          <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">
-                            {m.birth_date ? formatTanggal(m.birth_date) : '-'}
-                          </td>
-                          <td className="px-4 py-3 text-xs text-slate-700 whitespace-nowrap">{m.work_unit || '-'}</td>
-                          <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">{m.unit_name}</td>
-                          <td className="px-4 py-3 text-xs text-slate-700 whitespace-nowrap">{statusLabel(m.membership_status)}</td>
-                          <td className="px-4 py-3 text-xs font-mono text-slate-600 whitespace-nowrap">
-                            {m.account_username || 'Belum punya akun'}
-                          </td>
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            {canUpdateMember ? (
-                              <button
-                                type="button"
-                                onClick={() => toggleMemberPublic(m)}
-                                className="text-xs font-medium text-[#182B59] hover:underline"
-                              >
-                                {m.is_public_profile === 1 ? 'Publik' : 'Privat'}
-                              </button>
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[1160px] text-sm text-left">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                      <tr>
+                        <th className="px-4 py-3 font-medium whitespace-nowrap">No</th>
+                        <th className="px-4 py-3 font-medium">
+                          <button
+                            type="button"
+                            onClick={() => toggleHeaderSort('nipp')}
+                            className="inline-flex items-center gap-1 hover:text-[#182B59] whitespace-nowrap"
+                            aria-label="Urutkan berdasarkan Nipp"
+                          >
+                            Nipp
+                            {memberSort === 'nipp_asc' ? (
+                              <ArrowUp className="w-3.5 h-3.5 text-[#182B59]" />
+                            ) : memberSort === 'nipp_desc' ? (
+                              <ArrowDown className="w-3.5 h-3.5 text-[#182B59]" />
                             ) : (
-                              <span className="text-xs text-slate-600">
-                                {m.is_public_profile === 1 ? 'Publik' : 'Privat'}
-                              </span>
+                              <ArrowUpDown className="w-3 h-3 text-slate-400" />
                             )}
-                          </td>
-                          {(canUpdateMember || canDeleteMember) && (
-                            <td className="px-4 py-3 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1.5">
-                                {canUpdateMember && (
-                                  <button
-                                    type="button"
-                                    aria-label={`Edit anggota ${m.full_name}`}
-                                    onClick={() => startEditMember(m)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-slate-300 rounded hover:bg-slate-50"
-                                  >
-                                    <Pencil className="w-3 h-3" />
-                                    Edit
-                                  </button>
-                                )}
-                                {canDeleteMember && (
-                                  <button
-                                    type="button"
-                                    aria-label={`Hapus anggota ${m.full_name}`}
-                                    onClick={() => setConfirmDeleteMemberId(m.id)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-red-200 text-red-700 rounded hover:bg-red-50"
-                                  >
-                                    <Trash2 className="w-3 h-3" />
-                                    Hapus
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          )}
-                        </tr>
-                        {confirmDeleteMemberId === m.id && (
-                          <tr className="bg-red-50">
-                            <td colSpan={10} className="px-4 py-3">
-                              <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-                                <span className="text-red-900">
-                                  Hapus permanen profil anggota <strong>{m.full_name}</strong> ({getMemberDisplayCode(m)})? Penugasan jabatan terkait ikut terhapus; akun login (jika ada) hanya dilepas relasinya.
-                                </span>
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    type="button"
-                                    aria-label={`Konfirmasi hapus anggota ${m.full_name}`}
-                                    onClick={() => handleDeleteMember(m)}
-                                    className="px-3 py-1.5 bg-red-700 text-white font-medium rounded hover:bg-red-800"
-                                  >
-                                    Ya, Hapus Anggota
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setConfirmDeleteMemberId(null)}
-                                    className="px-3 py-1.5 bg-white border border-slate-300 rounded hover:bg-slate-50"
-                                  >
-                                    Batal
-                                  </button>
-                                </div>
-                              </div>
-                            </td>
-                          </tr>
+                          </button>
+                        </th>
+                        <th className="px-4 py-3 font-medium">
+                          <button
+                            type="button"
+                            onClick={() => toggleHeaderSort('name')}
+                            className="inline-flex items-center gap-1 hover:text-[#182B59] whitespace-nowrap"
+                            aria-label="Urutkan berdasarkan Nama"
+                          >
+                            Nama
+                            {memberSort === 'name_asc' ? (
+                              <ArrowUp className="w-3.5 h-3.5 text-[#182B59]" />
+                            ) : memberSort === 'name_desc' ? (
+                              <ArrowDown className="w-3.5 h-3.5 text-[#182B59]" />
+                            ) : (
+                              <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                            )}
+                          </button>
+                        </th>
+                        <th className="px-4 py-3 font-medium">
+                          <button
+                            type="button"
+                            onClick={() => toggleHeaderSort('job')}
+                            className="inline-flex items-center gap-1 hover:text-[#182B59] whitespace-nowrap"
+                            aria-label="Urutkan berdasarkan Jabatan"
+                          >
+                            Jabatan
+                            {memberSort === 'job_asc' ? (
+                              <ArrowUp className="w-3.5 h-3.5 text-[#182B59]" />
+                            ) : memberSort === 'job_desc' ? (
+                              <ArrowDown className="w-3.5 h-3.5 text-[#182B59]" />
+                            ) : (
+                              <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                            )}
+                          </button>
+                        </th>
+                        <th className="px-4 py-3 font-medium">
+                          <button
+                            type="button"
+                            onClick={() => toggleHeaderSort('kedudukan')}
+                            className="inline-flex items-center gap-1 hover:text-[#182B59] whitespace-nowrap"
+                            aria-label="Urutkan berdasarkan Kedudukan"
+                          >
+                            Kedudukan
+                            {memberSort === 'kedudukan_asc' ? (
+                              <ArrowUp className="w-3.5 h-3.5 text-[#182B59]" />
+                            ) : memberSort === 'kedudukan_desc' ? (
+                              <ArrowDown className="w-3.5 h-3.5 text-[#182B59]" />
+                            ) : (
+                              <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                            )}
+                          </button>
+                        </th>
+                        <th className="px-4 py-3 font-medium">
+                          <button
+                            type="button"
+                            onClick={() => toggleHeaderSort('work_unit')}
+                            className="inline-flex items-center gap-1 hover:text-[#182B59] whitespace-nowrap"
+                            aria-label="Urutkan berdasarkan Unit Kerja"
+                          >
+                            Unit Kerja
+                            {memberSort === 'work_unit_asc' ? (
+                              <ArrowUp className="w-3.5 h-3.5 text-[#182B59]" />
+                            ) : memberSort === 'work_unit_desc' ? (
+                              <ArrowDown className="w-3.5 h-3.5 text-[#182B59]" />
+                            ) : (
+                              <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                            )}
+                          </button>
+                        </th>
+                        <th className="px-4 py-3 font-medium">
+                          <button
+                            type="button"
+                            onClick={() => toggleHeaderSort('birth_date')}
+                            className="inline-flex items-center gap-1 hover:text-[#182B59] whitespace-nowrap"
+                            aria-label="Urutkan berdasarkan Tgl Lahir"
+                          >
+                            Tgl Lahir
+                            {memberSort === 'birth_date_asc' ? (
+                              <ArrowUp className="w-3.5 h-3.5 text-[#182B59]" />
+                            ) : memberSort === 'birth_date_desc' ? (
+                              <ArrowDown className="w-3.5 h-3.5 text-[#182B59]" />
+                            ) : (
+                              <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                            )}
+                          </button>
+                        </th>
+                        <th className="px-4 py-3 font-medium">
+                          <button
+                            type="button"
+                            onClick={() => toggleHeaderSort('unit_dpc')}
+                            className="inline-flex items-center gap-1 hover:text-[#182B59] whitespace-nowrap"
+                            aria-label="Urutkan berdasarkan DPC"
+                          >
+                            DPC
+                            {memberSort === 'unit_dpc_asc' ? (
+                              <ArrowUp className="w-3.5 h-3.5 text-[#182B59]" />
+                            ) : memberSort === 'unit_dpc_desc' ? (
+                              <ArrowDown className="w-3.5 h-3.5 text-[#182B59]" />
+                            ) : (
+                              <ArrowUpDown className="w-3 h-3 text-slate-400" />
+                            )}
+                          </button>
+                        </th>
+                        <th className="px-4 py-3 font-medium">Status</th>
+                        <th className="px-4 py-3 font-medium">Akun Login</th>
+                        <th className="px-4 py-3 font-medium">Visibilitas</th>
+                        {(canUpdateMember || canDeleteMember) && (
+                          <th className="px-4 py-3 font-medium text-right">Aksi</th>
                         )}
-                      </React.Fragment>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {paginatedMembers.map((m, idx) => {
+                        const rowNo = (safeCurrentPage - 1) * MEMBERS_PAGE_SIZE + idx + 1;
+                        return (
+                          <React.Fragment key={m.id}>
+                            <tr className="hover:bg-slate-50">
+                              <td className="px-4 py-3 font-mono text-xs text-slate-500 whitespace-nowrap">
+                                {rowNo}
+                              </td>
+                              <td className="px-4 py-3 font-mono text-xs text-slate-700 whitespace-nowrap">
+                                {getMemberDisplayCode(m)}
+                              </td>
+                              <td className="px-4 py-3 font-medium text-slate-900 whitespace-nowrap">
+                                <div className="flex items-center gap-2.5">
+                                  {m.avatar_data_url ? (
+                                    <img
+                                      src={m.avatar_data_url}
+                                      alt={m.full_name}
+                                      className="w-8 h-8 rounded-full object-cover border border-slate-200 shrink-0 bg-slate-100"
+                                    />
+                                  ) : (
+                                    <span
+                                      aria-hidden="true"
+                                      className="w-8 h-8 rounded-full bg-[#182B59] text-white text-[10px] font-semibold inline-flex items-center justify-center shrink-0"
+                                    >
+                                      {getMemberInitials(m.full_name)}
+                                    </span>
+                                  )}
+                                  <span>
+                                    {m.full_name}
+                                    {m.is_dummy === 1 && <span className="ml-2 text-xs text-amber-700">(Dummy)</span>}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="px-4 py-3 text-xs text-slate-700">{m.job_position || '-'}</td>
+                              <td className="px-4 py-3 text-xs text-slate-700">{m.kedudukan || '-'}</td>
+                              <td className="px-4 py-3 text-xs text-slate-700 whitespace-nowrap">{m.work_unit || '-'}</td>
+                              <td className="px-4 py-3 text-xs font-mono text-slate-600 whitespace-nowrap">
+                                {m.birth_date ? formatBirthDateDDMMYYYY(m.birth_date) : '-'}
+                              </td>
+                              <td className="px-4 py-3 text-xs text-slate-600 whitespace-nowrap">{m.unit_name}</td>
+                              <td className="px-4 py-3 text-xs text-slate-700 whitespace-nowrap">{statusLabel(m.membership_status)}</td>
+                              <td className="px-4 py-3 text-xs font-mono text-slate-600 whitespace-nowrap">
+                                {m.account_username || 'Belum punya akun'}
+                              </td>
+                              <td className="px-4 py-3 whitespace-nowrap">
+                                {canUpdateMember ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleMemberPublic(m)}
+                                    className="text-xs font-medium text-[#182B59] hover:underline"
+                                  >
+                                    {m.is_public_profile === 1 ? 'Publik' : 'Privat'}
+                                  </button>
+                                ) : (
+                                  <span className="text-xs text-slate-600">
+                                    {m.is_public_profile === 1 ? 'Publik' : 'Privat'}
+                                  </span>
+                                )}
+                              </td>
+                              {(canUpdateMember || canDeleteMember) && (
+                                <td className="px-4 py-3 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    {canUpdateMember && (
+                                      <button
+                                        type="button"
+                                        aria-label={`Edit anggota ${m.full_name}`}
+                                        onClick={() => startEditMember(m)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-slate-300 rounded hover:bg-slate-50"
+                                      >
+                                        <Pencil className="w-3 h-3" />
+                                        Edit
+                                      </button>
+                                    )}
+                                    {canDeleteMember && (
+                                      <button
+                                        type="button"
+                                        aria-label={`Hapus anggota ${m.full_name}`}
+                                        onClick={() => setConfirmDeleteMemberId(m.id)}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-red-200 text-red-700 rounded hover:bg-red-50"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        Hapus
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              )}
+                            </tr>
+                            {confirmDeleteMemberId === m.id && (
+                              <tr className="bg-red-50">
+                                <td colSpan={canUpdateMember || canDeleteMember ? 12 : 11} className="px-4 py-3">
+                                  <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                                    <span className="text-red-900">
+                                      Hapus permanen profil anggota <strong>{m.full_name}</strong> ({getMemberDisplayCode(m)})? Penugasan jabatan terkait ikut terhapus; akun login (jika ada) hanya dilepas relasinya.
+                                    </span>
+                                    <div className="flex items-center gap-2">
+                                      <button
+                                        type="button"
+                                        aria-label={`Konfirmasi hapus anggota ${m.full_name}`}
+                                        onClick={() => handleDeleteMember(m)}
+                                        className="px-3 py-1.5 bg-red-700 text-white font-medium rounded hover:bg-red-800"
+                                      >
+                                        Ya, Hapus Anggota
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteMemberId(null)}
+                                        className="px-3 py-1.5 bg-white border border-slate-300 rounded hover:bg-slate-50"
+                                      >
+                                        Batal
+                                      </button>
+                                    </div>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+                  <div>
+                    Menampilkan{' '}
+                    <span className="font-semibold text-slate-900">
+                      {(safeCurrentPage - 1) * MEMBERS_PAGE_SIZE + 1}–
+                      {Math.min(safeCurrentPage * MEMBERS_PAGE_SIZE, totalFilteredMembers)}
+                    </span>{' '}
+                    dari <span className="font-semibold text-slate-900">{totalFilteredMembers}</span> anggota
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={safeCurrentPage <= 1}
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-45 disabled:pointer-events-none"
+                    >
+                      Sebelumnya
+                    </button>
+                    {pageNumbers.map((item, idx) =>
+                      item === 'ellipsis' ? (
+                        <span key={`el-${idx}`} className="px-2 py-1 text-slate-400">
+                          ...
+                        </span>
+                      ) : (
+                        <button
+                          key={item}
+                          type="button"
+                          onClick={() => setCurrentPage(item)}
+                          aria-current={item === safeCurrentPage ? 'page' : undefined}
+                          className={`min-w-[30px] px-2.5 py-1.5 rounded border font-medium ${
+                            item === safeCurrentPage
+                              ? 'bg-[#182B59] text-white border-[#182B59]'
+                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          {item}
+                        </button>
+                      )
+                    )}
+                    <button
+                      type="button"
+                      disabled={safeCurrentPage >= totalPages}
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      className="px-2.5 py-1.5 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-45 disabled:pointer-events-none"
+                    >
+                      Berikutnya
+                    </button>
+                  </div>
+                </div>
+              </>
             )}
           </div>
         </div>

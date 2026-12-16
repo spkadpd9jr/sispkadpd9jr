@@ -20,15 +20,6 @@ export type ElectionVoterSelectionMode = 'semua' | 'anggota_terpilih';
 export type ElectionStatus = 'belum_dibuka' | 'aktif' | 'ditutup' | 'dibatalkan';
 export type ElectionResultsVisibility = 'panitia_only' | 'voters_after_close' | 'internal_all_after_close';
 
-export type SubmissionCategory = 'aspirasi' | 'pengaduan' | 'saran_organisasi';
-export type SubmissionStatus =
-  | 'baru'
-  | 'ditinjau'
-  | 'diproses'
-  | 'menunggu_informasi'
-  | 'selesai'
-  | 'ditutup';
-
 export type FinanceTxType = 'pemasukan' | 'pengeluaran';
 export type FinanceApprovalStatus = 'tercatat' | 'disetujui_publik';
 

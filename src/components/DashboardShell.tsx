@@ -10,7 +10,6 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
-  MessageSquareLock,
   Settings,
   UserCircle2,
   Users,
@@ -25,7 +24,6 @@ import { MembersUnitsPanel } from './dashboard/MembersUnitsPanel';
 import { AccountsRbacPanel } from './dashboard/AccountsRbacPanel';
 import { ContentPolicyPanel } from './dashboard/ContentPolicyPanel';
 import { VotingPanel } from './dashboard/VotingPanel';
-import { AspirationsPanel } from './dashboard/AspirationsPanel';
 import { FinancePanel } from './dashboard/FinancePanel';
 import { CorrespondenceMeetingsPanel } from './dashboard/CorrespondenceMeetingsPanel';
 import { AuditConfigPanel } from './dashboard/AuditConfigPanel';
@@ -37,7 +35,6 @@ export type DashboardTab =
   | 'accounts'
   | 'content'
   | 'voting'
-  | 'submissions'
   | 'finance'
   | 'operations'
   | 'audit'
@@ -67,7 +64,6 @@ const VALID_TABS: DashboardTab[] = [
   'accounts',
   'content',
   'voting',
-  'submissions',
   'finance',
   'operations',
   'audit',
@@ -159,14 +155,6 @@ export function DashboardShell({ user, onLogout, onOpenPublic, onUserUpdated }: 
       group: 'operasional',
       icon: <ClipboardList className="w-[18px] h-[18px]" />,
       visible: true,
-    },
-    {
-      id: 'submissions',
-      label: 'Aspirasi & Pengaduan',
-      shortLabel: 'Aspirasi',
-      group: 'operasional',
-      icon: <MessageSquareLock className="w-[18px] h-[18px]" />,
-      visible: hasAny('submissions:view_assigned', 'submissions:manage', 'submissions:create'),
     },
     {
       id: 'accounts',
@@ -587,7 +575,6 @@ export function DashboardShell({ user, onLogout, onOpenPublic, onUserUpdated }: 
           {activeTab === 'accounts' && <AccountsRbacPanel user={user} />}
           {activeTab === 'content' && <ContentPolicyPanel user={user} />}
           {activeTab === 'voting' && <VotingPanel user={user} />}
-          {activeTab === 'submissions' && <AspirationsPanel user={user} />}
           {activeTab === 'finance' && <FinancePanel user={user} />}
           {activeTab === 'operations' && <CorrespondenceMeetingsPanel user={user} />}
           {activeTab === 'audit' && <AuditConfigPanel user={user} />}
